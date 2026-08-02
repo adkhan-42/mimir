@@ -7,4 +7,5 @@ def normalize_text(s: str) -> str:
 
 
 def quote_contained(quote: str, source_text: str) -> bool:
-    return normalize_text(quote) in normalize_text(source_text)
+    normalized_quote = normalize_text(quote)
+    return bool(normalized_quote) and normalized_quote in normalize_text(source_text)

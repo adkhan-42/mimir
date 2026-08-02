@@ -17,6 +17,7 @@ def test_quote_contained_does_not_treat_curly_and_straight_quotes_as_equivalent_
     assert not quote_contained('"mimir"', "“Mimir” researches topics.")
 
 
-def test_quote_contained_rejects_absent_text_and_follows_substring_semantics_for_empty_quote():
+def test_quote_contained_rejects_absent_empty_and_whitespace_only_quotes():
     assert not quote_contained("missing", "Mimir researches topics.")
-    assert quote_contained("", "Mimir researches topics.")
+    assert not quote_contained("", "Mimir researches topics.")
+    assert not quote_contained(" \n\t ", "Mimir researches topics.")
