@@ -103,6 +103,10 @@ class VersionedModel(DocModelBase):  schema_version: str = SCHEMA_VERSION
   - Model validator: `strength == "absent"` ⇔ `supporting_finding_ids` empty (both directions).
     (`strong` ⇒ ≥1 verified finding is a *report-level* rule — needs `report.verifier`; see report.py.)
 - `Contradiction(DocModelBase)`: `finding_a_id`, `finding_b_id`, `note: str` (min 1); validator: a ≠ b.
+- `RabbitHole(DocModelBase)`: `question: str` (min 1), `rationale: str` (min 1),
+  `sparked_by_finding_ids: list[str]` (min 1 — grounded like everything else),
+  `sparked_by_source_ids: list[str] = []`. (Generation is phase 3; the type ships now so the report
+  schema doesn't churn.)
 - `ThemeSynthesis(DocModelBase)`: `theme: str` (min 1), `text: str` (min 1),
   `finding_ids: list[str]` (min 1).
 - `Narrative(DocModelBase)`: `executive_summary: str` (min 1),
@@ -122,6 +126,7 @@ class VersionedModel(DocModelBase):  schema_version: str = SCHEMA_VERSION
   3. Every `coverage.sub_question_id` resolves; every `coverage.supporting_finding_ids` entry resolves.
   4. Every contradiction's finding ids resolve.
   5. Every `narrative.finding_ids_cited` entry and every `ThemeSynthesis.finding_ids` entry resolves.
+  5b. Every rabbit hole's `sparked_by_finding_ids` / `sparked_by_source_ids` entries resolve.
   6. Every `unresolved_gaps` entry resolves to a sub-question id.
   7. **Verifier consistency:** `verifier is None` ⇒ no finding may be `verified` or `refuted`
      (nothing was checked). `verifier` set ⇒ report *may* contain all three states.
@@ -207,6 +212,7 @@ per test):**
 8. Duplicate source ids / finding ids / sub-question ids each raise.
 9. Dangling `source_ref_id`, dangling `finding.sub_question_ids` entry, dangling coverage refs,
    dangling contradiction refs, dangling narrative refs, dangling `unresolved_gaps` entry — each raises.
+   Also: a rabbit hole with a dangling `sparked_by` id raises; `sparked_by_finding_ids` empty raises.
 10. `verifier=None` report containing a `verified` finding raises.
 11. `verifier` set + `strong` coverage whose supporting findings are all unverified raises; same with
     one verified finding passes.
