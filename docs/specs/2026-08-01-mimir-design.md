@@ -79,6 +79,15 @@ without `citations` ever being extracted** — research_proj already has `citati
 writes a thin adapter. Extracting `citations` into its own dist is deferred until a *second* project
 wants *scholarly* retrieval specifically.
 
+**Reuse decision (recorded 2026-08-01):** Mimir does **not** import research_proj's `docmodel` — that
+would invert the dependency rule, and the vocabularies differ load-bearingly (`Verdict` 4-state vs
+tri-state, `text_tier` abstract vs snippet, scholarly `Source.type`/APA locators, content-addressed
+corpus ids vs per-report ids). What Mimir *ports* (copies and generalizes): the `DocModelBase`/
+`VersionedModel` base, the `ClaimCheck` positive-verdict-requires-evidence validator pattern (Mimir's
+is stricter: plus containment), `Bibliography._source_ids_unique` (→ referential integrity), the
+`ProvenanceLedger` accumulator pattern, and — the biggest concrete reuse — `citations/merge.py`'s
+dedupe helpers (`normalize_doi`, title-key, surname `author_overlap`, `candidate_key`, `same_work`).
+
 ---
 
 ## 3. The contract (Mimir's `docmodel`)
