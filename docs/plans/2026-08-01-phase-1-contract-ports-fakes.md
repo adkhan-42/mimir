@@ -226,7 +226,8 @@ per test):**
 14. `FakeLLM` raises on unscripted schema and on exhausted queue; returns scripted instances in order.
 15. `FakeRetriever` returns `[]` for unknown queries and records calls.
 16. `quote_contained`: exact quote, quote with different casing/whitespace/unicode (e.g. curly quotes
-    vs straight — pin behavior via NFKC), quote absent from text, empty quote.
+    vs straight — pin behavior via NFKC), quote absent from text, empty quote **and whitespace-only
+    quote both return `False`** — the gate fails closed: an empty quote is never valid evidence (§8).
 16b. `FakeVerifier.verify` raises `ValueError` on empty and on whitespace-only `source_text` (default
     path); scripted verdicts are returned exactly as scripted regardless.
 
@@ -253,5 +254,9 @@ per test):**
 - The Verifier is only ever called with **non-empty source text**. Empty/whitespace `source_text` is a
   contract violation (fakes raise `ValueError`); findings on text-less (`text_tier="none"`) sources stay
   `unverified` — that's an engine rule for phase 2, not something the port papers over.
+- `quote_contained` **fails closed on empty quotes**: an empty or whitespace-normalizing-to-empty
+  `quote` returns `False`, even though pure substring semantics would say `"" in text` is `True`. The
+  function's only consumer is the annotate-time evidence gate, where an empty quote is never valid
+  evidence; the gate must not wave through the one input that should always fail.
 - Events are frozen pydantic models, not dataclasses — one schema system everywhere.
 - Dedupe helpers from `citations/merge.py` are **phase 2** — do not port them now.
