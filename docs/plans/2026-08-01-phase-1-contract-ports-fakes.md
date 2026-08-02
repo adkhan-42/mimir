@@ -188,7 +188,9 @@ class Verifier(Protocol):
   Records `(prompt, schema)` calls for assertions.
 - `FakeVerifier(verdicts: dict[str, VerdictModel] = {}, name="fake-verifier")`: `verify()` returns the
   scripted verdict for the claim text; default = `verified` with `evidence_quote` set to the first
-  200 chars of `source_text` (deterministic, always containment-valid).
+  200 chars of `source_text` (deterministic, always containment-valid). **Raises `ValueError` when
+  `source_text` is empty or normalizes (§3 `text.py`) to empty** — verifying a claim against no text is
+  a contract violation (§8), and the fake fails loudly rather than improvising.
 
 ## 5. Public API (`src/mimir/__init__.py`)
 
@@ -225,6 +227,8 @@ per test):**
 15. `FakeRetriever` returns `[]` for unknown queries and records calls.
 16. `quote_contained`: exact quote, quote with different casing/whitespace/unicode (e.g. curly quotes
     vs straight — pin behavior via NFKC), quote absent from text, empty quote.
+16b. `FakeVerifier.verify` raises `ValueError` on empty and on whitespace-only `source_text` (default
+    path); scripted verdicts are returned exactly as scripted regardless.
 
 **Golden round-trip:**
 17. `make_valid_report()` → `model_dump_json()` → `ResearchReport.model_validate_json()` → equal to
@@ -246,5 +250,8 @@ per test):**
   belongs in `hints`.
 - The verifier never returns "unverified" — it returns checked verdicts only; "not checked" is the
   *absence* of a verifier.
+- The Verifier is only ever called with **non-empty source text**. Empty/whitespace `source_text` is a
+  contract violation (fakes raise `ValueError`); findings on text-less (`text_tier="none"`) sources stay
+  `unverified` — that's an engine rule for phase 2, not something the port papers over.
 - Events are frozen pydantic models, not dataclasses — one schema system everywhere.
 - Dedupe helpers from `citations/merge.py` are **phase 2** — do not port them now.

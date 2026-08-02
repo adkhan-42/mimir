@@ -218,7 +218,10 @@ class Verifier(Protocol):             # optional
 - **Verifier** — optional. Absent ⇒ every finding is `unverified` (still a useful report). Present ⇒
   each finding gets `verified` / `refuted`. A consumer's one-line filter "drop `refuted`, keep the rest"
   works precisely because the tri-state distinguishes *checked-and-failed* from *never-checked* — a plain
-  bool would conflate them and force no-verifier consumers to discard everything.
+  bool would conflate them and force no-verifier consumers to discard everything. `verify()` is only
+  ever called with **non-empty source text** — a source with `text_tier == "none"` has nothing to check
+  against, so its findings stay `unverified` (engine rule, phase 2). Empty `source_text` is a contract
+  violation, not a verdict.
 
 ### Events (`on_event`)
 
