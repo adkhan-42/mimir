@@ -14,6 +14,7 @@ class RetrievedItem(DocModelBase):
     full_text: str | None
     source_type: str = Field(min_length=1)
     published: date | None
+    authors: list[str] = []
     provenance: str = Field(min_length=1)
     extra: dict = {}
 

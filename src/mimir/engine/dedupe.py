@@ -43,10 +43,7 @@ def _distinct(values: Iterable[str]) -> list[str]:
 
 
 def _authors(item: RetrievedItem) -> list[str]:
-    authors = item.extra.get("authors", [])
-    if not isinstance(authors, list) or not all(isinstance(author, str) for author in authors):
-        return []
-    return authors
+    return item.authors
 
 
 def author_overlap(a: list[str], b: list[str]) -> float | None:
@@ -100,7 +97,7 @@ def _merge_metadata(existing: RetrievedItem, candidate: RetrievedItem) -> Retrie
     )
     updates = {
         field: getattr(primary, field) or getattr(secondary, field)
-        for field in ("title", "url", "doi", "source_type", "published")
+        for field in ("title", "url", "doi", "source_type", "published", "authors")
     }
     updates["extra"] = {**secondary.extra, **primary.extra}
     return primary.model_copy(update=updates)
@@ -178,7 +175,7 @@ def dedupe(items: list[tuple[RetrievedItem, Retriever, set[str]]]) -> DedupeResu
                 doi=record.item.doi,
                 source_type=record.item.source_type,
                 published=record.item.published,
-                authors=_authors(record.item),
+                authors=record.item.authors,
                 corroborating_retrievers=record.retrievers,
                 text_tier=record.evidence.tier,
             )

@@ -20,8 +20,9 @@ def item(
         full_text=full_text,
         source_type="web",
         published=None,
+        authors=authors or [],
         provenance=provenance,
-        extra={} if authors is None else {"authors": authors},
+        extra={},
     )
 
 
@@ -79,3 +80,24 @@ def test_dedupe_merges_doi_url_and_guarded_title_matches_and_keeps_best_text():
     assert result.evidence[doi_source.id].tier == "full"
     assert result.lineage[result.sources[2].id] == {"sq_001", "sq_002"}
     assert result.sources[3].doi == "10.1000/metadata"
+
+
+def test_dedupe_preserves_retrieved_item_authors_on_merged_source_ref():
+    retriever = FakeRetriever("one", {})
+
+    result = dedupe(
+        [
+            (item("First", doi="10.1000/authors"), retriever, {"sq_001"}),
+            (
+                item(
+                    "Second",
+                    doi="10.1000/authors",
+                    authors=["Ada Lovelace"],
+                ),
+                retriever,
+                {"sq_001"},
+            ),
+        ]
+    )
+
+    assert result.sources[0].authors == ["Ada Lovelace"]
