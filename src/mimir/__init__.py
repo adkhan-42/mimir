@@ -1,4 +1,5 @@
 from .base import SCHEMA_VERSION, DocModelBase, VersionedModel
+from .engine.pipeline import compile
 from .events import (
     CoverageMapped,
     GapDetected,
@@ -27,6 +28,7 @@ from .text import normalize_text, quote_contained
 
 __all__ = [
     "SCHEMA_VERSION",
+    "compile",
     "DocModelBase",
     "VersionedModel",
     "RecencyWindow",

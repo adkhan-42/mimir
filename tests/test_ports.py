@@ -23,6 +23,7 @@ def test_fakes_satisfy_ports_structurally():
 def test_public_api_has_only_contract_exports_and_no_engine_symbols():
     assert set(mimir.__all__) == {
         "SCHEMA_VERSION",
+        "compile",
         "DocModelBase",
         "VersionedModel",
         "RecencyWindow",
@@ -58,5 +59,5 @@ def test_public_api_has_only_contract_exports_and_no_engine_symbols():
         "normalize_text",
         "quote_contained",
     }
-    assert not hasattr(mimir, "compile")
+    assert hasattr(mimir, "compile")
     assert not hasattr(mimir, "dedupe")
