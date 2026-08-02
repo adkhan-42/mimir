@@ -82,7 +82,8 @@ class VersionedModel(DocModelBase):  schema_version: str = SCHEMA_VERSION
 ### `items.py`
 - `RetrievedItem(DocModelBase)`: `title: str` (min 1), `url: str | None`, `doi: str | None`,
   `snippet: str | None`, `full_text: str | None`, `source_type: str` (free-form, min 1),
-  `published: date | None`, `provenance: str` (min 1 — which retriever produced it),
+  `published: date | None`, `authors: list[str] = []` (first-class — core's dedupe reads it),
+  `provenance: str` (min 1 — which retriever produced it),
   `extra: dict = {}` (never interpreted by core).
 - `SourceRef(DocModelBase)`: `id: str` (min 1), `title` (min 1), `url`, `doi`, `source_type`,
   `published`, `authors: list[str] = []`, `corroborating_retrievers: list[str] = []`,

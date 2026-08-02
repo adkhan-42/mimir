@@ -199,4 +199,9 @@ asserts), not wording — wording is yours, manager reviews at PR. Requirements:
   LLM exceptions: **propagate** (a dead LLM means no plan/annotate/map — nothing honest to emit).
 - `SourcesRetrieved.new_this_iteration` == `total` in phase 2 (single iteration).
 - Source↔sub-question association comes from the *query lineage*, not LLM judgment.
-- `generated_at`: `datetime.now(timezone.utc)`.
+- `generated_at`: `datetime.now(timezone.utc)`; the golden test pins it during serialization.
+- **Phase-2 review rulings (manager, post-implementation):**
+  - `RetrievedItem.authors` is a first-class typed field, NOT `extra["authors"]` — `extra` stays
+    genuinely uninterpreted by core (spec §3 amended). Dedupe reads the field directly.
+  - `report.sources` = screened survivors only; screened-out records live on in funnel counts.
+  - The golden file pins `generated_at`; runtime reports use real UTC.

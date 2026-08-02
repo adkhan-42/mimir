@@ -112,10 +112,13 @@ RetrievedItem                            # what a Retriever returns (raw, pre-de
     full_text: str | None                # if the retriever fetched it
     source_type: str                     # free-form label from the retriever ("journal","web","filing"…)
     published: date | None
+    authors: list[str] = []              # typed, first-class — dedupe's same_work guard reads it
     provenance: str                      # which retriever/provider produced it
     extra: dict = {}                     # retriever-specific passthrough (never interpreted by core)
 
 SourceRef                                # a deduped, promoted RetrievedItem with a stable id
+    # report.sources contains screened SURVIVORS only — "promoted" means survived screening;
+    # screened-out records live on in the provenance funnel counts, not in the report
     id: str                              # engine-assigned, stable within a report
     title, url, doi, source_type, published, authors: list[str] = []
     corroborating_retrievers: list[str] = []   # ≥2 ⇒ independently corroborated
