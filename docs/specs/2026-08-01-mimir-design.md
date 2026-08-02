@@ -27,6 +27,8 @@ report = mimir.compile(
     llm=...,                       # required — planning / annotation / reflection
     verifier=None,                 # optional — findings default to "unverified"
     budget=None,
+    narrative=False,               # opt-in narrative layer (§7)
+    on_event=None,                 # optional progress/event callback (§4)
 )   # -> ResearchReport
 ```
 
@@ -37,9 +39,12 @@ model through an injected `LLMClient` port rather than importing an `agents` pac
 move one level up.
 
 ### Non-goals (v1)
-- Not a service. It's a library each consumer imports. (Rejected during brainstorm: consumers' topics
-  rarely overlap across domains, so a shared cache/service buys almost nothing for real infra cost.
-  Revisit only if cross-project topic overlap ever becomes real.)
+- Not a service — but **service-ready**. Mimir itself is a library each consumer imports, and it
+  contains zero service concerns (no auth, billing, queues, tenancy). A hosted product (website, paid
+  API) is planned as a *separate consumer layer* on top — just another front door (§7) that happens to
+  add accounts and billing. The contract already anticipates it: JSON-round-trippable reports are
+  queue-checkpointable, `on_event` streams progress to a browser as easily as to a terminal, and a
+  budget-stopped run still emits an honest partial report.
 - Not a retriever. Mimir **orchestrates** retrievers; it does not implement search providers itself. A
   real web retriever ships as an adapter to *prove* the engine (phase 4), but retrieval breadth is a
   consumer concern.
@@ -120,6 +125,8 @@ Coverage                                 # per sub-question rollup
     sub_question_id: str
     strength: Literal["strong","thin","absent"]
     supporting_finding_ids: list[str]
+    # strength is LLM-judged but count-grounded (§5): `absent` is mechanical (zero findings),
+    # and `strong` requires ≥ 1 verified finding when a Verifier is active — enforced by validator.
 
 Contradiction                            # A disagrees with B, across sources
     finding_a_id: str
@@ -138,6 +145,7 @@ ResearchReport (VersionedModel)
     coverage: list[Coverage]
     contradictions: list[Contradiction]
     provenance: list[FunnelStage]
+    verifier: str | None = None          # name of the Verifier port used (None ⇒ all findings unverified)
     iterations_run: int
     unresolved_gaps: list[str]           # sub-questions still thin/absent when the loop stopped
     narrative: Narrative | None          # optional top layer (see §7)
@@ -149,6 +157,12 @@ ResearchReport (VersionedModel)
   `source_ref_id` resolving to a real `SourceRef`. A model validator rejects a "verified" finding with no
   quote. **Fabricated findings are structurally impossible**, not merely unlikely — this is the citations
   rule applied to research claims, and it is the reason the report is trustworthy.
+- An `evidence_quote` must be **real text from the cited source**, not an LLM-paraphrased "quote". At
+  annotate time Mimir mechanically checks the quote is a (whitespace/case/unicode-normalized) substring
+  of the source text it was extracted from (full text when fetched, else the snippet). A quote that
+  fails containment is discarded — the finding survives as `unverified` with `evidence_quote=None` and
+  can never become `verified`. Without this check an LLM could invent a plausible-sounding quote and the
+  schema would happily stamp it verified; with it, the last fabrication hole is closed.
 - Every `source_ref_id` / `finding_id` / `sub_question_id` reference resolves within the report
   (referential integrity validators, mirroring `Bibliography._source_ids_unique`).
 - `unresolved_gaps` is a **required, honestly-populated** field. A research tool that hides its blind
@@ -188,6 +202,19 @@ class Verifier(Protocol):             # optional
   works precisely because the tri-state distinguishes *checked-and-failed* from *never-checked* — a plain
   bool would conflate them and force no-verifier consumers to discard everything.
 
+### Events (`on_event`)
+
+`compile()` takes an optional `on_event: Callable[[MimirEvent], None]`. Events are plain, immutable
+data — the consumer decides what to do with them (the CLI prints progress, an orchestrator forwards
+them into its own logging, a web backend streams them over SSE). v1 event types:
+
+    IterationStarted(iteration)                SourcesRetrieved(total, new_this_iteration)
+    CoverageMapped(per-sub-question strengths) GapDetected(sub_question_id)
+    QuoteRejected(finding_text, reason)        LoopStopped(reason: coverage|budget|convergence|max_iterations)
+
+Every event is emitted at a moment where partial report state is coherent, so they double as checkpoint
+hooks for long runs — and later, as resumable-job progress in the hosted product.
+
 ---
 
 ## 5. `compile()` — the agentic loop (the centerpiece)
@@ -199,16 +226,18 @@ researches more**, until coverage is satisfactory or the budget is spent.
 
 ```
 plan     (LLM)  topic → sub_questions + seed queries per sub_question
-loop while (unsatisfied coverage OR open contradictions) AND budget remaining:
+loop while unsatisfied coverage AND budget remaining:   # contradictions never drive re-query (see below)
     retrieve   fan queries across all injected retrievers (parallel)
     dedupe     merge across retrievers by doi > url > normalized-title;
                union corroborating_retrievers (≥2 ⇒ corroborated)
     screen     keep best-N per sub_question (PRISMA funnel stage recorded)
     annotate   (LLM, from retrieved/fetched text) → Findings + verbatim evidence quotes
     verify     (Verifier port, if present) → set each Finding.verification
-    map        (LLM) Coverage per sub_question + Contradictions across sources
-    reflect    (LLM) for thin/absent sub_questions and unresolved contradictions,
-               generate targeted follow-up queries  ── feeds next iteration ──┐
+    map        (LLM) Coverage per sub_question + Contradictions across sources; coverage is
+               judged from deterministic inputs supplied by core (finding/verified counts,
+               text tiers), so the loop's stop condition is count-grounded and testable
+    reflect    (LLM) for thin/absent sub_questions ONLY, generate targeted follow-up
+               queries  ── feeds next iteration ──┐
     guard      stop if: coverage all ≥ target, OR budget spent, OR no new       │
                sources gained this iteration (convergence), OR max_iterations ──┘
 assemble   ResearchReport; honestly record unresolved_gaps and iterations_run
@@ -223,6 +252,15 @@ narrate    (LLM, optional) render Narrative FROM the structured findings (§7)
   thin (recorded as an `unresolved_gap`). Prevents infinite spin on genuinely un-findable topics.
 - **`depth`** (`shallow`/`standard`/`deep`) sets default `max_iterations` + `best-N` + budget, so a
   consumer dials ambition without micromanaging.
+- **Contradictions are reported, not resolved.** A contradiction across sources is usually genuine
+  disagreement in the literature, not a coverage gap — more retrieval rarely settles it and chasing it
+  burns budget. Contradictions therefore never trigger reflect/re-query; they are recorded, carried into
+  the report, and surface in the narrative. Reflect re-queries *only* for thin/absent coverage.
+- **Coverage strength is count-grounded.** Core computes per-sub-question finding/verified counts and
+  hands them to the map step; `absent` ⇔ zero supporting findings (mechanical, not LLM-judged), and a
+  sub-question cannot be `strong` without ≥ 1 verified finding when a Verifier is active (validated
+  against `report.verifier`). This keeps the loop's termination condition deterministic — and makes the
+  §10 loop tests assertable without trusting LLM calibration.
 - The loop is designed into the contract from day one but **built in phase 3** (see §9). Phases 1–2 run
   the body exactly once (linear pass); phase 3 wraps it in the `while` + `reflect` + `guard`. The report
   shape (`iterations_run`, `unresolved_gaps`) already anticipates the loop, so no schema churn later.
@@ -235,7 +273,8 @@ Carried over deliberately from `research_proj`'s hard-won discipline, because th
 the output is trustworthy:
 
 1. **Verifiable findings.** A `verified` finding must trace to a real source + verbatim `evidence_quote`.
-   No quote ⇒ cannot be `verified`. Enforced in the schema.
+   No quote ⇒ cannot be `verified`. Enforced in the schema. The quote is additionally
+   **containment-checked against the actual source text** — a quote the source never said is discarded.
 2. **LLM out of retrieval and verification.** The model plans, annotates, and reflects. It never invents
    a source and never assigns a verdict. Retrieval and verification are ports with real implementations.
 3. **Honest gaps.** The report states what it could not answer. `unresolved_gaps` is required and
@@ -245,12 +284,27 @@ the output is trustworthy:
 
 ---
 
-## 7. The optional narrative layer
+## 7. Outputs: one engine, many front doors
+
+Mimir works **standalone** (a human runs `mimir "topic"` and reads a briefing) and **as a chain
+component** (an orchestrator calls `compile()` and consumes structured findings). This is achieved with
+layers, not modes: there is no `standalone`/`chain` switch in the engine. `compile()` is identical for
+both — pure, silent, side-effect-free — and standalone concerns live in thin, separately-importable
+layers on top. **Mimir-the-engine has no idea whether it's standalone or embedded; that knowledge lives
+exclusively at entry points.**
+
+### The structured report (the primary output)
+
+`compile()` returns the `ResearchReport` and nothing else. This is chain-native by construction: no
+printing, no file writes, no narrative unless requested, everything injected, JSON round-trippable for
+checkpointing. Pipeline consumers (research_proj) read `findings` / `sources` / `coverage` and ignore
+everything else.
+
+### The optional narrative layer
 
 For a *standalone* deliverable, structured data alone can under-sell the work; for a *pipeline* consumer,
 pre-written prose competes with the consumer's own writer (double-synthesis / telephone game). Resolution:
-the narrative is an **optional top layer, rendered from the structured findings, that the consumer opts
-into**.
+the narrative is an **opt-in top layer, rendered from the structured findings** (`narrative=True`):
 
 ```
 Narrative
@@ -264,6 +318,41 @@ Narrative
   its own prose synthesis — no competition, no telephone game.
 - The narrative is generated by the same `LLMClient` port, as the final step, and (like everything else)
   must cite `finding_ids` — narrative prose is not allowed to introduce claims absent from the findings.
+
+### The reference Markdown renderer
+
+`mimir.render.markdown(report) -> str` — a **deterministic, LLM-free projection** of the report: scope,
+coverage table, findings grouped by sub-question (with verification status, evidence quotes, and source
+links), contradictions, unresolved gaps, the provenance funnel, and the source list; the narrative's
+executive summary sits at the top when present. It introduces no prose of its own. Chain consumers never
+import it; it doubles as the golden-file fixture for report tests.
+
+### Future projection: the report graph
+
+A `ResearchReport` is already a latent graph — referential integrity means every edge exists in the
+schema: `Finding → SourceRef` (grounds-in, with quote), `Finding → SubQuestion` (bears-on),
+`Finding ↔ Finding` (contradicts), `SourceRef ↔ SourceRef` (corroborates). A graph projection is
+therefore deterministic and LLM-free, exactly like the Markdown renderer, and lives outside the engine.
+v1: structural edges only. Later: LLM-extracted entity/theme nodes for richer linking across a report —
+or across many reports (the hosted product's knowledge layer). Kept out of core so the engine stays pure.
+
+### Entry-point defaults
+
+The same engine, different defaults per front door:
+
+| concern  | library default (chain)         | CLI default (standalone)             |
+|----------|---------------------------------|--------------------------------------|
+| narrative | off — consumer writes its own  | on — humans want the exec summary    |
+| output   | return object only              | writes `report.json` + `report.md`   |
+| progress | silent (`on_event=None`)        | live progress via `on_event` → stderr |
+
+### The hosted product (a future front door)
+
+A paid website/API is a third front door: a separate service that imports `mimir`, supplies its own
+retrievers (the phase-4 web retriever becomes the product's default retrieval), adds auth / billing /
+job queues, and streams `on_event` to the browser. **None of that enters this repo.** What the engine
+owes that future door — JSON checkpoints, event streaming, honest partial reports on budget-stop — is
+already in the contract.
 
 ---
 
@@ -295,12 +384,20 @@ No time pressure — build slowly, each phase leaves the repo green and usable.
    real `ResearchReport`s (against fakes, then a real LLM in a manual dry run).
 3. **Agentic loop.** Wrap the body in `while` + `reflect` + `guard`; add the `Budget`. `iterations_run` /
    `unresolved_gaps` populated. This is the mindblowing phase.
-4. **CLI + a real web retriever adapter.** `mimir "<topic>"` → report. Proves the engine end-to-end
-   *outside* research_proj, on the open web.
+4. **CLI + a real web retriever adapter.** `mimir "<topic>"` → writes `report.json` + `report.md`
+   (narrative on by default, live progress via `on_event`; §7). The web retriever doubles as the future
+   hosted product's default retrieval, so build it as a product asset, not a demo. Proves the engine
+   end-to-end *outside* research_proj, on the open web.
 5. **research_proj consumer wiring** (separate spec, back in research_proj). Adapter + node shrink + map
    to `SourceBrief`. research_proj gets the richer engine; nothing else in its pipeline changes.
 6. **[deferred] Extract `citations` (+ its `docmodel` slice)** into an installable dist — only when a
    second project wants scholarly retrieval. Not on the critical path.
+7. **[future] Hosted product** — website + paid API as a separate consumer layer (§7). Nothing lands in
+   this repo; listed here so phases 1–4 keep the door open (events, checkpoints, honest partials, a
+   product-grade web retriever).
+8. **[deferred] Graph projection** — render the report as a link graph (§7); structural edges first,
+   entity/theme nodes later. A consumer-side layer (likely the website's), not engine work — but the
+   phase-1 contract's referential integrity is what makes it trivial, so don't weaken it.
 
 ---
 
