@@ -24,6 +24,7 @@ def test_public_api_has_only_contract_exports_and_no_engine_symbols():
     assert set(mimir.__all__) == {
         "SCHEMA_VERSION",
         "compile",
+        "Budget",
         "DocModelBase",
         "VersionedModel",
         "RecencyWindow",

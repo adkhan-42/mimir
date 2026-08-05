@@ -26,6 +26,7 @@ class DedupeResult:
 
 @dataclass
 class _MergedItem:
+    source_id: str
     item: RetrievedItem
     evidence: EvidenceText
     retrievers: list[str]
@@ -119,67 +120,98 @@ def _merge(
     existing.lineage.update(lineage)
 
 
-def dedupe(items: list[tuple[RetrievedItem, Retriever, set[str]]]) -> DedupeResult:
-    """Merge retrieved items while retaining evidence and query lineage for the pipeline."""
-    merged: list[_MergedItem] = []
-    for item, retriever, lineage in items:
-        candidate = item.model_copy(update={"doi": normalize_doi(item.doi)})
-        doi = candidate.doi
-        url = normalize_url(candidate.url)
-        match = next(
-            (record for record in merged if doi and record.item.doi == doi),
-            None,
-        )
-        if match is None and url:
+class Deduper:
+    """Stateful incremental dedupe: merged records survive across ``add`` calls.
+
+    Newly created sources receive the next ``src_NNN`` ids in creation order and
+    existing ids never change. Cross-iteration merges union ``corroborating_retrievers``
+    and lineage and may upgrade an existing source's evidence tier.
+    """
+
+    def __init__(self) -> None:
+        self._records: list[_MergedItem] = []
+
+    def add(self, items: Iterable[tuple[RetrievedItem, Retriever, set[str]]]) -> list[str]:
+        """Merge a batch into the existing source set; return newly created ids."""
+        new_ids: list[str] = []
+        for item, retriever, lineage in items:
+            candidate = item.model_copy(update={"doi": normalize_doi(item.doi)})
+            doi = candidate.doi
+            url = normalize_url(candidate.url)
+            match = self._find_match(candidate, doi, url)
+            if match is None:
+                source_id = f"src_{len(self._records) + 1:03d}"
+                self._records.append(
+                    _MergedItem(
+                        source_id=source_id,
+                        item=candidate,
+                        evidence=_evidence(candidate, retriever),
+                        retrievers=[candidate.provenance],
+                        lineage=set(lineage),
+                    )
+                )
+                new_ids.append(source_id)
+            else:
+                _merge(match, candidate, retriever, lineage)
+        return new_ids
+
+    def _find_match(
+        self, candidate: RetrievedItem, doi: str | None, url: str | None
+    ) -> _MergedItem | None:
+        if doi:
+            match = next(
+                (record for record in self._records if record.item.doi == doi),
+                None,
+            )
+            if match is not None:
+                return match
+        if url:
             match = next(
                 (
                     record
-                    for record in merged
+                    for record in self._records
                     if normalize_url(record.item.url) == url
                     and not (doi and record.item.doi and doi != record.item.doi)
                 ),
                 None,
             )
-        if match is None:
-            match = next(
-                (
-                    record
-                    for record in merged
-                    if not (doi and record.item.doi and doi != record.item.doi)
-                    and same_work(record.item, candidate)
-                ),
-                None,
-            )
-        if match is None:
-            merged.append(
-                _MergedItem(
-                    item=candidate,
-                    evidence=_evidence(candidate, retriever),
-                    retrievers=[candidate.provenance],
-                    lineage=set(lineage),
+            if match is not None:
+                return match
+        return next(
+            (
+                record
+                for record in self._records
+                if not (doi and record.item.doi and doi != record.item.doi)
+                and same_work(record.item, candidate)
+            ),
+            None,
+        )
+
+    def result(self) -> DedupeResult:
+        sources: list[SourceRef] = []
+        evidence: dict[str, EvidenceText] = {}
+        lineage: dict[str, set[str]] = {}
+        for record in self._records:
+            sources.append(
+                SourceRef(
+                    id=record.source_id,
+                    title=record.item.title,
+                    url=record.item.url,
+                    doi=record.item.doi,
+                    source_type=record.item.source_type,
+                    published=record.item.published,
+                    authors=record.item.authors,
+                    corroborating_retrievers=record.retrievers,
+                    text_tier=record.evidence.tier,
                 )
             )
-        else:
-            _merge(match, candidate, retriever, lineage)
+            evidence[record.source_id] = record.evidence
+            lineage[record.source_id] = record.lineage
+        return DedupeResult(sources=sources, evidence=evidence, lineage=lineage)
 
-    sources: list[SourceRef] = []
-    evidence: dict[str, EvidenceText] = {}
-    lineage: dict[str, set[str]] = {}
-    for index, record in enumerate(merged, start=1):
-        source_id = f"src_{index:03d}"
-        sources.append(
-            SourceRef(
-                id=source_id,
-                title=record.item.title,
-                url=record.item.url,
-                doi=record.item.doi,
-                source_type=record.item.source_type,
-                published=record.item.published,
-                authors=record.item.authors,
-                corroborating_retrievers=record.retrievers,
-                text_tier=record.evidence.tier,
-            )
-        )
-        evidence[source_id] = record.evidence
-        lineage[source_id] = record.lineage
-    return DedupeResult(sources=sources, evidence=evidence, lineage=lineage)
+
+def dedupe(items: list[tuple[RetrievedItem, Retriever, set[str]]]) -> DedupeResult:
+    """Merge retrieved items while retaining evidence and query lineage for the pipeline."""
+    deduper = Deduper()
+    deduper.add(items)
+    return deduper.result()

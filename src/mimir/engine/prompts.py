@@ -1,4 +1,4 @@
-from ..findings import Finding, SubQuestion
+from ..findings import Coverage, Finding, SubQuestion
 from ..scope import ResearchScope
 
 
@@ -54,4 +54,56 @@ def map_prompt(
         "zero-based indices.\n"
         f"Sub-questions and counts:\n{questions}\n"
         f"Findings:\n{finding_lines}"
+    )
+
+
+def reflect_prompt(
+    sub_questions: list[SubQuestion],
+    findings: list[Finding],
+    counts: dict[str, dict[str, object]],
+    gaps: list[str],
+    asked_queries: list[str],
+) -> str:
+    gap_lines = "\n".join(
+        f"{index}: {question.text}; counts={counts[question.id]}"
+        for index, question in enumerate(sub_questions)
+        if question.id in gaps
+    )
+    finding_lines = "\n".join(
+        f"{index}: {finding.text} (source={finding.source_ref_id}, "
+        f"verification={finding.verification}, sub-questions={finding.sub_question_ids})"
+        for index, finding in enumerate(findings)
+    )
+    asked = "\n".join(f"- {query}" for query in asked_queries)
+    return (
+        "Reflect on the ongoing research pass. Generate targeted follow-up queries ONLY for "
+        "sub-questions with thin or absent coverage; each follow-up must reference a "
+        "thin/absent sub-question by its zero-based index. Do not re-ask queries already "
+        "asked. Out-of-scope but interesting adjacent topics go to rabbit holes, each "
+        "grounded in at least one finding index. Reference sub-questions and findings only "
+        "by their zero-based indices.\n"
+        f"Thin/absent sub-questions and counts:\n{gap_lines}\n"
+        f"Findings:\n{finding_lines}\n"
+        f"Queries already asked:\n{asked}"
+    )
+
+
+def narrative_prompt(
+    sub_questions: list[SubQuestion],
+    findings: list[Finding],
+    coverage: list[Coverage],
+) -> str:
+    finding_lines = "\n".join(
+        f"{index}: {finding.text} (verification={finding.verification}, "
+        f"source={finding.source_ref_id}, quote={finding.evidence_quote})"
+        for index, finding in enumerate(findings)
+    )
+    coverage_lines = "\n".join(f"{item.sub_question_id}: {item.strength}" for item in coverage)
+    return (
+        "Write a research narrative strictly from the supplied findings. Every claim in the "
+        "executive summary and every theme synthesis must trace to finding indices; do not "
+        "introduce claims absent from the findings. Reference findings only by their "
+        "zero-based indices.\n"
+        f"Findings:\n{finding_lines}\n"
+        f"Coverage:\n{coverage_lines}"
     )

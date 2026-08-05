@@ -23,6 +23,7 @@ from mimir.engine.schemas import (
     MapOutput,
     PlannedQuery,
     PlanOutput,
+    ReflectOutput,
 )
 
 GOLDEN_PATH = Path(__file__).parent / "golden" / "report_phase2.json"
@@ -90,6 +91,7 @@ def scripted_llm(
     scripted = {
         PlanOutput: [plan_output or plan()],
         MapOutput: [map_output or mapped()],
+        ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
     }
     if annotation_output is not None:
         scripted[AnnotationOutput] = [annotation_output]
@@ -194,7 +196,7 @@ def test_textless_source_skips_annotation_and_verification():
 
     assert report.sources[0].text_tier == "none"
     assert report.findings == []
-    assert [schema for _, schema in llm.calls] == [PlanOutput, MapOutput]
+    assert [schema for _, schema in llm.calls] == [PlanOutput, MapOutput, ReflectOutput]
 
 
 def test_fetch_upgrades_snippet_and_uses_full_text_for_annotation():
@@ -231,6 +233,7 @@ def test_screen_keeps_first_n_sources_for_scope_depth(depth: str, count: int):
             PlanOutput: [plan()],
             AnnotationOutput: annotations,
             MapOutput: [mapped(supporters=list(range(count)))],
+            ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
         }
     )
     retriever = FakeRetriever("fake-retriever", {"query": sources})

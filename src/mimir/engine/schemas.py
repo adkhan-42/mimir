@@ -41,3 +41,30 @@ class MapContradiction(DocModelBase):
 class MapOutput(DocModelBase):
     coverage: list[MapCoverage]
     contradictions: list[MapContradiction]
+
+
+class ReflectFollowUp(DocModelBase):
+    sub_question_index: int
+    text: str = Field(min_length=1)
+
+
+class ReflectRabbitHole(DocModelBase):
+    question: str = Field(min_length=1)
+    rationale: str = Field(min_length=1)
+    sparked_by_finding_indices: list[int]
+
+
+class ReflectOutput(DocModelBase):
+    follow_ups: list[ReflectFollowUp]
+    rabbit_holes: list[ReflectRabbitHole]
+
+
+class NarrativeTheme(DocModelBase):
+    theme: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    finding_indices: list[int]
+
+
+class NarrativeOutput(DocModelBase):
+    executive_summary: str = Field(min_length=1)
+    per_theme_synthesis: list[NarrativeTheme]
