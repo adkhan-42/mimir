@@ -15,3 +15,30 @@ across injected retrievers, verifies findings against real sources, and compiles
 Design spec: [`docs/specs/2026-08-01-mimir-design.md`](docs/specs/2026-08-01-mimir-design.md)
 
 Status: **design approved, pre-build.** Named for the Norse keeper of knowledge.
+
+## CLI
+
+Install with the `cli` extra (adds Tavily search, HTML extraction, and the
+provider-agnostic LLM client):
+
+```bash
+uv sync --extra cli
+```
+
+Required environment variables:
+
+- `TAVILY_API_KEY` — Tavily search API key.
+- `MIMIR_MODEL` — model string, e.g. `openai:gpt-5` or `anthropic:claude-sonnet-4-5`
+  (provider keys stay in the provider's own env chain, e.g. `OPENAI_API_KEY`).
+
+Run:
+
+```bash
+mimir "quantum batteries 2026" --depth standard
+```
+
+Writes `report.json` (the structured `ResearchReport`) and `report.md` (a
+Markdown briefing) into the current directory. Options: `--depth
+{shallow,standard,deep}`, `--model STR`, `--out DIR`, `--no-narrative`,
+`--verbose`. Progress goes to stderr; the two output paths are printed to
+stdout.

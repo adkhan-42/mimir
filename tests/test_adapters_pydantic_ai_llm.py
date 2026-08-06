@@ -1,0 +1,93 @@
+import pydantic_ai
+import pytest
+from pydantic import Field
+from pydantic_ai.messages import ModelResponse, ToolCallPart
+from pydantic_ai.models.function import FunctionModel
+
+from mimir import DocModelBase
+from mimir.adapters.pydantic_ai_llm import PydanticAILLM
+from mimir.ports import LLMClient
+
+
+class ScriptedOutput(DocModelBase):
+    answer: str = Field(min_length=1)
+    score: int
+
+
+_REAL_AGENT = pydantic_ai.Agent
+
+
+def _scripted(ctx, request) -> ModelResponse:
+    return ModelResponse(
+        parts=[ToolCallPart(tool_name="final_result", args={"answer": "42", "score": 42})]
+    )
+
+
+def _exploding(ctx, request) -> ModelResponse:
+    raise RuntimeError("model exploded")
+
+
+def _agent_with(function, output_type):
+    return _REAL_AGENT(FunctionModel(function), output_type=output_type)
+
+
+def test_10_complete_structured_returns_validated_schema_instance(monkeypatch):
+    monkeypatch.setattr(
+        pydantic_ai, "Agent", lambda model, output_type: _agent_with(_scripted, output_type)
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5")
+    result = llm.complete_structured("prompt", ScriptedOutput)
+
+    assert isinstance(result, ScriptedOutput)
+    assert result.model_dump() == {"answer": "42", "score": 42}
+
+    # Real string resolution (no seam): the "test" model needs no API key.
+    real_path = PydanticAILLM(model="test").complete_structured("prompt", ScriptedOutput)
+    assert isinstance(real_path, ScriptedOutput)
+
+
+def test_11_model_resolution_ctor_arg_beats_env(monkeypatch):
+    captured: list[str] = []
+
+    class StubResult:
+        output = None
+
+    class StubAgent:
+        def run_sync(self, prompt):
+            return StubResult()
+
+    def recording_agent(model, output_type):
+        captured.append(model)
+        return StubAgent()
+
+    monkeypatch.setattr(pydantic_ai, "Agent", recording_agent)
+    monkeypatch.setenv("MIMIR_MODEL", "test")
+
+    PydanticAILLM(model="openai:gpt-5").complete_structured("prompt", ScriptedOutput)
+    assert captured == ["openai:gpt-5"]
+
+    captured.clear()
+    PydanticAILLM().complete_structured("prompt", ScriptedOutput)
+    assert captured == ["test"]
+
+
+def test_11_missing_model_and_env_raises_value_error(monkeypatch):
+    monkeypatch.delenv("MIMIR_MODEL", raising=False)
+
+    with pytest.raises(ValueError):
+        PydanticAILLM()
+
+
+def test_12_model_errors_propagate(monkeypatch):
+    monkeypatch.setattr(
+        pydantic_ai, "Agent", lambda model, output_type: _agent_with(_exploding, output_type)
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5")
+    with pytest.raises(RuntimeError, match="model exploded"):
+        llm.complete_structured("prompt", ScriptedOutput)
+
+
+def test_pydantic_ai_llm_conforms_to_llm_client_protocol():
+    assert isinstance(PydanticAILLM(model="test"), LLMClient)
