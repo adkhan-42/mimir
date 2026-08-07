@@ -21,10 +21,13 @@ from mimir.engine.schemas import (
     AnnotationOutput,
     MapCoverage,
     MapOutput,
+    NarrativeOutput,
     PlannedQuery,
     PlanOutput,
     ReflectOutput,
 )
+from mimir.events import AnnotationFailed, NarrativeFailed
+from mimir.ports import StructuredOutputError
 
 GOLDEN_PATH = Path(__file__).parent / "golden" / "report_phase2.json"
 
@@ -314,6 +317,88 @@ def test_out_of_range_llm_index_raises_value_error_without_a_report(plan_output:
 def test_compile_rejects_empty_retrievers():
     with pytest.raises(ValueError, match="retriever"):
         compile("Topic", retrievers=[], llm=scripted_llm())
+
+
+def test_annotate_failure_skips_source_and_emits_event():
+    events = []
+    llm = FakeLLM(
+        {
+            PlanOutput: [plan()],
+            AnnotationOutput: [StructuredOutputError("bad json"), annotation()],
+            MapOutput: [mapped(supporters=[0])],
+            ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever",
+        {
+            "query": [
+                item("Failing source", full_text="Failing evidence."),
+                item("Healthy source", full_text="Evidence supports the claim."),
+            ]
+        },
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert [finding.source_ref_id for finding in report.findings] == ["src_002"]
+    assert [event for event in events if isinstance(event, AnnotationFailed)] == [
+        AnnotationFailed(source_id="src_001", reason="bad json")
+    ]
+
+
+def test_annotate_failure_on_all_sources_still_returns_report():
+    events = []
+    llm = FakeLLM(
+        {
+            PlanOutput: [plan()],
+            AnnotationOutput: [StructuredOutputError("bad json")],
+            MapOutput: [MapOutput(coverage=[], contradictions=[])],
+            ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.findings == []
+    assert report.coverage[0].strength == "absent"
+    assert report.unresolved_gaps == ["sq_001"]
+    assert any(isinstance(event, AnnotationFailed) for event in events)
+
+
+def test_narrative_failure_returns_report_with_none_narrative():
+    events = []
+    llm = FakeLLM(
+        {
+            PlanOutput: [plan()],
+            AnnotationOutput: [annotation()],
+            MapOutput: [mapped(supporters=[0])],
+            NarrativeOutput: [StructuredOutputError("bad json")],
+            ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile(
+        "Topic", retrievers=[retriever], llm=llm, on_event=events.append, narrative=True
+    )
+
+    assert report.narrative is None
+    assert [event for event in events if isinstance(event, NarrativeFailed)] == [
+        NarrativeFailed(reason="bad json")
+    ]
+
+
+def test_plan_failure_propagates_out_of_compile():
+    llm = FakeLLM({PlanOutput: [StructuredOutputError("plan failed")]})
+
+    with pytest.raises(StructuredOutputError, match="plan failed"):
+        compile("Topic", retrievers=[FakeRetriever("fake-retriever", {})], llm=llm)
 
 
 def test_phase2_happy_path_matches_golden():

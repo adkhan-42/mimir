@@ -9,7 +9,9 @@ from mimir.engine.schemas import (
     NarrativeTheme,
     PlannedQuery,
     PlanOutput,
+    ReflectOutput,
 )
+from mimir.ports import StructuredOutputError
 
 EXPECTED_HAPPY_PROGRESS = [
     "── iteration 1",
@@ -124,6 +126,28 @@ def _rejected_quote_llm() -> FakeLLM:
     )
 
 
+def _annotation_failing_llm() -> FakeLLM:
+    return FakeLLM(
+        {
+            PlanOutput: [_plan(["What is Q1?"], [(0, "q1")])],
+            AnnotationOutput: [StructuredOutputError("bad output")],
+            MapOutput: [_mapped([(0, "absent", [])])],
+            ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
+        }
+    )
+
+
+def _narrative_failing_llm() -> FakeLLM:
+    return FakeLLM(
+        {
+            PlanOutput: [_plan(["What is Q1?"], [(0, "q1")])],
+            AnnotationOutput: [_annotation("Alpha claim", "Alpha evidence for Q1.", [0])],
+            MapOutput: [_mapped([(0, "strong", [0])])],
+            NarrativeOutput: [StructuredOutputError("bad output")],
+        }
+    )
+
+
 def test_13_happy_path_writes_report_files_with_narrative_on(tmp_path, capsys):
     out = tmp_path / "out"
 
@@ -140,7 +164,7 @@ def test_13_happy_path_writes_report_files_with_narrative_on(tmp_path, capsys):
     assert str(out / "report.md") in stdout
 
 
-def test_13_no_narrative_writes_null_narrative(tmp_path):
+def test_14_no_narrative_writes_null_narrative(tmp_path):
     out = tmp_path / "out"
 
     rc = main(
@@ -155,7 +179,7 @@ def test_13_no_narrative_writes_null_narrative(tmp_path):
     assert "## Summary" not in (out / "report.md").read_text(encoding="utf-8")
 
 
-def test_14_progress_lines_hit_stderr_in_order(tmp_path, capsys):
+def test_15_progress_lines_hit_stderr_in_order(tmp_path, capsys):
     rc = main(
         ["Topic", "--out", str(tmp_path / "out")],
         retrievers=[_happy_retriever()],
@@ -167,7 +191,7 @@ def test_14_progress_lines_hit_stderr_in_order(tmp_path, capsys):
     assert lines == EXPECTED_HAPPY_PROGRESS
 
 
-def test_14_verbose_adds_quote_rejected_lines(tmp_path, capsys):
+def test_16_verbose_adds_quote_rejected_lines(tmp_path, capsys):
     plain = main(
         ["Topic", "--out", str(tmp_path / "plain")],
         retrievers=[_rejected_quote_retriever()],
@@ -190,9 +214,41 @@ def test_14_verbose_adds_quote_rejected_lines(tmp_path, capsys):
     )
 
 
-def test_15_missing_config_returns_2_with_clean_message_and_no_files(tmp_path, capsys, monkeypatch):
+def test_17_annotation_failure_prints_warning_and_still_writes_report(tmp_path, capsys):
+    out = tmp_path / "out"
+
+    rc = main(
+        ["Topic", "--out", str(out)],
+        retrievers=[_rejected_quote_retriever()],
+        llm=_annotation_failing_llm(),
+    )
+
+    assert rc == 0
+    assert (out / "report.json").exists()
+    assert "annotation failed: src_001 (bad output)" in capsys.readouterr().err
+
+
+def test_18_narrative_failure_prints_warning_and_writes_null_narrative(tmp_path, capsys):
+    out = tmp_path / "out"
+
+    rc = main(
+        ["Topic", "--out", str(out)],
+        retrievers=[_rejected_quote_retriever()],
+        llm=_narrative_failing_llm(),
+    )
+
+    assert rc == 0
+    report = ResearchReport.model_validate_json((out / "report.json").read_text(encoding="utf-8"))
+    assert report.narrative is None
+    assert "narrative failed: (bad output)" in capsys.readouterr().err
+
+
+def test_19_missing_config_returns_2_with_clean_message_and_no_files(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
     monkeypatch.delenv("MIMIR_MODEL", raising=False)
+    # Keep this test hermetic: a real .env in the repo root would otherwise
+    # re-populate the credentials load_dotenv() restores inside main().
+    monkeypatch.setattr("mimir.cli.load_dotenv", lambda *args, **kwargs: None)
     out = tmp_path / "out"
 
     rc = main(["Topic", "--out", str(out)])
@@ -218,7 +274,7 @@ def test_15_missing_config_returns_2_with_clean_message_and_no_files(tmp_path, c
     assert not out.exists()
 
 
-def test_16_written_report_json_round_trips(tmp_path):
+def test_20_written_report_json_round_trips(tmp_path):
     out = tmp_path / "out"
 
     rc = main(["Topic", "--out", str(out)], retrievers=[_happy_retriever()], llm=_happy_llm())
@@ -228,3 +284,37 @@ def test_16_written_report_json_round_trips(tmp_path):
     assert report.scope.topic == "Topic"
     assert report.findings
     assert report.coverage
+
+
+def test_21_load_dotenv_called_when_main_runs(tmp_path, monkeypatch):
+    calls = []
+
+    def recorder(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    monkeypatch.setattr("mimir.cli.load_dotenv", recorder)
+
+    rc = main(
+        ["Topic", "--out", str(tmp_path / "out")],
+        retrievers=[_happy_retriever()],
+        llm=_happy_llm(),
+    )
+
+    assert rc == 0
+    assert calls == [((), {})]
+
+
+def test_22_load_dotenv_runs_before_credential_check(tmp_path, monkeypatch):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.delenv("MIMIR_MODEL", raising=False)
+    calls = []
+
+    def recorder(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    monkeypatch.setattr("mimir.cli.load_dotenv", recorder)
+
+    rc = main(["Topic", "--out", str(tmp_path / "out")])
+
+    assert rc == 2
+    assert calls == [((), {})]

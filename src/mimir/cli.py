@@ -1,8 +1,9 @@
 """Command-line front door: `mimir "<topic>"` → report.json + report.md.
 
 Progress goes to stderr so stdout carries only the two written paths.
-Engine exceptions propagate (exit 1, traceback) — research failures are not
-papered over. No verifier in v1: reports are honestly unverified.
+Structured-output failures in annotate/narrative are tolerated (skipped with a
+warning); plan/reflect/map exceptions still propagate (exit 1, traceback).
+No verifier in v1: reports are honestly unverified.
 """
 
 import argparse
@@ -10,15 +11,19 @@ import os
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from .adapters.pydantic_ai_llm import PydanticAILLM
 from .adapters.tavily import TavilyRetriever
 from .engine.pipeline import compile
 from .events import (
+    AnnotationFailed,
     CoverageMapped,
     GapDetected,
     IterationStarted,
     LoopStopped,
     MimirEvent,
+    NarrativeFailed,
     QuoteRejected,
     SourcesRetrieved,
 )
@@ -72,6 +77,10 @@ def _progress(verbose: bool) -> OnEvent:
                 print(f"quote rejected: {event.finding_text} ({event.reason})", file=sys.stderr)
         elif isinstance(event, LoopStopped):
             print(f"stopped: {event.reason}", file=sys.stderr)
+        elif isinstance(event, AnnotationFailed):
+            print(f"annotation failed: {event.source_id} ({event.reason})", file=sys.stderr)
+        elif isinstance(event, NarrativeFailed):
+            print(f"narrative failed: ({event.reason})", file=sys.stderr)
 
     return handler
 
@@ -83,6 +92,7 @@ def main(
     llm: LLMClient | None = None,
 ) -> int:
     """Run a research report; `retrievers` and `llm` are the test seam."""
+    load_dotenv()
     args = _build_parser().parse_args(argv)
 
     if retrievers is None:

@@ -43,6 +43,26 @@ class LoopStopped(DocModelBase):
     reason: Literal["coverage", "budget", "convergence", "max_iterations"]
 
 
+class AnnotationFailed(DocModelBase):
+    model_config = ConfigDict(frozen=True)
+
+    source_id: str
+    reason: str
+
+
+class NarrativeFailed(DocModelBase):
+    model_config = ConfigDict(frozen=True)
+
+    reason: str
+
+
 MimirEvent = (
-    IterationStarted | SourcesRetrieved | CoverageMapped | GapDetected | QuoteRejected | LoopStopped
+    IterationStarted
+    | SourcesRetrieved
+    | CoverageMapped
+    | GapDetected
+    | QuoteRejected
+    | LoopStopped
+    | AnnotationFailed
+    | NarrativeFailed
 )

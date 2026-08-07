@@ -6,7 +6,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from mimir import DocModelBase
 from mimir.adapters.pydantic_ai_llm import PydanticAILLM
-from mimir.ports import LLMClient
+from mimir.ports import LLMClient, StructuredOutputError
 
 
 class ScriptedOutput(DocModelBase):
@@ -33,7 +33,9 @@ def _agent_with(function, output_type):
 
 def test_10_complete_structured_returns_validated_schema_instance(monkeypatch):
     monkeypatch.setattr(
-        pydantic_ai, "Agent", lambda model, output_type: _agent_with(_scripted, output_type)
+        pydantic_ai,
+        "Agent",
+        lambda model, output_type, retries=None: _agent_with(_scripted, output_type),
     )
 
     llm = PydanticAILLM(model="openai:gpt-5")
@@ -57,7 +59,7 @@ def test_11_model_resolution_ctor_arg_beats_env(monkeypatch):
         def run_sync(self, prompt):
             return StubResult()
 
-    def recording_agent(model, output_type):
+    def recording_agent(model, output_type, retries=None):
         captured.append(model)
         return StubAgent()
 
@@ -81,11 +83,99 @@ def test_11_missing_model_and_env_raises_value_error(monkeypatch):
 
 def test_12_model_errors_propagate(monkeypatch):
     monkeypatch.setattr(
-        pydantic_ai, "Agent", lambda model, output_type: _agent_with(_exploding, output_type)
+        pydantic_ai,
+        "Agent",
+        lambda model, output_type, retries=None: _agent_with(_exploding, output_type),
     )
 
     llm = PydanticAILLM(model="openai:gpt-5")
     with pytest.raises(RuntimeError, match="model exploded"):
+        llm.complete_structured("prompt", ScriptedOutput)
+
+
+def test_13_non_validation_model_behavior_propagates(monkeypatch):
+    class StubAgent:
+        def run_sync(self, prompt):
+            raise pydantic_ai.exceptions.UnexpectedModelBehavior("content filtered")
+
+    monkeypatch.setattr(
+        pydantic_ai, "Agent", lambda model, output_type, retries=None: StubAgent()
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5")
+    with pytest.raises(pydantic_ai.exceptions.UnexpectedModelBehavior, match="content filtered"):
+        llm.complete_structured("prompt", ScriptedOutput)
+
+
+def test_14_output_retries_are_plumbed_into_the_agent(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class StubResult:
+        output = ScriptedOutput(answer="42", score=1)
+
+    class StubAgent:
+        def run_sync(self, prompt):
+            return StubResult()
+
+    def recording_agent(model, output_type, retries=None):
+        captured["model"] = model
+        captured["retries"] = retries
+        return StubAgent()
+
+    monkeypatch.setattr(pydantic_ai, "Agent", recording_agent)
+
+    PydanticAILLM(model="openai:gpt-5", output_retries=5).complete_structured(
+        "prompt", ScriptedOutput
+    )
+    assert captured == {"model": "openai:gpt-5", "retries": {"output": 5}}
+
+    captured.clear()
+    PydanticAILLM(model="openai:gpt-5").complete_structured("prompt", ScriptedOutput)
+    assert captured == {"model": "openai:gpt-5", "retries": {"output": 3}}
+
+
+def test_15_real_retry_path_recovers_after_malformed_then_valid(monkeypatch):
+    calls: list[object] = []
+
+    def flaky(ctx, request) -> ModelResponse:
+        calls.append(request)
+        if len(calls) == 1:
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="final_result", args={"nope": 1})]
+            )
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name="final_result", args={"answer": "42", "score": 42})]
+        )
+
+    monkeypatch.setattr(
+        pydantic_ai,
+        "Agent",
+        lambda model, output_type, retries=None: _REAL_AGENT(
+            FunctionModel(flaky), output_type=output_type, retries=retries
+        ),
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5", output_retries=1)
+    result = llm.complete_structured("prompt", ScriptedOutput)
+
+    assert result.model_dump() == {"answer": "42", "score": 42}
+    assert len(calls) == 2
+
+
+def test_15_exhausted_retries_surface_structured_output_error(monkeypatch):
+    def always_malformed(ctx, request) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(tool_name="final_result", args={"nope": 1})])
+
+    monkeypatch.setattr(
+        pydantic_ai,
+        "Agent",
+        lambda model, output_type, retries=None: _REAL_AGENT(
+            FunctionModel(always_malformed), output_type=output_type, retries=retries
+        ),
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5", output_retries=1)
+    with pytest.raises(StructuredOutputError, match="Exceeded maximum output retries"):
         llm.complete_structured("prompt", ScriptedOutput)
 
 

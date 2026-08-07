@@ -120,6 +120,8 @@ class PydanticAILLM:
 - Provider auth is pydantic-ai's own env-var chain (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) —
   Mimir never touches provider keys.
 - **Errors propagate** (LLM exceptions always propagate — phase-1 rule, unchanged).
+  (ruling 2026-08-07: annotate + narrative tolerate StructuredOutputError —
+  skip-and-count with events; plan/reflect/map still propagate)
 
 ## 5. CLI (`cli.py`, stdlib argparse)
 
@@ -145,6 +147,8 @@ mimir "<topic>" [--depth {shallow,standard,deep}]  # default: standard
 - Output: `<out>/report.json` (`report.model_dump_json(indent=2)`) and `<out>/report.md`
   (`render.markdown(report)`); prints both paths to stdout on success. Engine exceptions propagate
   (exit 1, traceback) — research failures are not papered over.
+  (ruling 2026-08-07: annotate + narrative tolerate StructuredOutputError —
+  skip-and-count with events; plan/reflect/map still propagate)
 
 ## 6. Import guard (core stays clean)
 
@@ -173,6 +177,8 @@ mimir "<topic>" [--depth {shallow,standard,deep}]  # default: standard
 10. `complete_structured` returns a validated schema instance from a scripted model.
 11. Model resolution: ctor arg beats `$MIMIR_MODEL`; neither ⇒ `ValueError`.
 12. Model errors propagate out of `complete_structured`.
+    (ruling 2026-08-07: annotate + narrative tolerate StructuredOutputError —
+    skip-and-count with events; plan/reflect/map still propagate)
 
 **CLI (fakes injected via the test seam, `tmp_path`)**
 13. Happy path: writes `report.json` + `report.md`; narrative on by default; `--no-narrative` ⇒

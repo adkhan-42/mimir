@@ -28,6 +28,10 @@ class LLMClient(Protocol):
     def complete_structured[T: DocModelBase](self, prompt: str, schema: type[T]) -> T: ...
 
 
+class StructuredOutputError(Exception):
+    """LLM output failed structured-schema validation after retries (LLMClient contract)."""
+
+
 @runtime_checkable
 class Verifier(Protocol):
     name: str

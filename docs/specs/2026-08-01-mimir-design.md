@@ -235,6 +235,10 @@ them into its own logging, a web backend streams them over SSE). v1 event types:
     IterationStarted(iteration)                SourcesRetrieved(total, new_this_iteration)
     CoverageMapped(per-sub-question strengths) GapDetected(sub_question_id)
     QuoteRejected(finding_text, reason)        LoopStopped(reason: coverage|budget|convergence|max_iterations)
+    AnnotationFailed(source_id, reason)        NarrativeFailed(reason)
+
+Annotate/narrative tolerate StructuredOutputError — failed sources are skipped and counted via
+AnnotationFailed/NarrativeFailed; plan/reflect/map still propagate (ruling 2026-08-07).
 
 Every event is emitted at a moment where partial report state is coherent, so they double as checkpoint
 hooks for long runs — and later, as resumable-job progress in the hosted product.

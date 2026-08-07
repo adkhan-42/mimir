@@ -3,11 +3,13 @@ from datetime import UTC, datetime
 from ..base import DocModelBase
 from ..budget import Budget
 from ..events import (
+    AnnotationFailed,
     CoverageMapped,
     GapDetected,
     IterationStarted,
     LoopStopped,
     MimirEvent,
+    NarrativeFailed,
     QuoteRejected,
     SourcesRetrieved,
 )
@@ -21,7 +23,7 @@ from ..findings import (
     ThemeSynthesis,
 )
 from ..items import RetrievedItem, SourceRef
-from ..ports import LLMClient, OnEvent, Retriever, Verifier
+from ..ports import LLMClient, OnEvent, Retriever, StructuredOutputError, Verifier
 from ..report import FunnelStage, ResearchReport
 from ..scope import ResearchScope, SearchFilters
 from ..text import normalize_text, quote_contained
@@ -221,9 +223,13 @@ def _annotate_survivors(
         source_text = evidence[source_id].text
         if not source_text.strip():
             continue
-        annotation = llm.complete_structured(
-            annotate_prompt(source_text, sub_questions), AnnotationOutput
-        )
+        try:
+            annotation = llm.complete_structured(
+                annotate_prompt(source_text, sub_questions), AnnotationOutput
+            )
+        except StructuredOutputError as exc:
+            _emit(on_event, AnnotationFailed(source_id=source_id, reason=str(exc)))
+            continue
         for annotated in annotation.findings:
             question_ids = [
                 sub_questions[_index(index, len(sub_questions), "sub-question")].id
@@ -313,7 +319,12 @@ def compile(
     narrative: bool = False,
     on_event: OnEvent | None = None,
 ) -> ResearchReport:
-    """Run Mimir's agentic research loop: plan once, then reflect/re-query until done."""
+    """Run Mimir's agentic research loop: plan once, then reflect/re-query until done.
+
+    Annotate and narrative tolerate StructuredOutputError — the failed source is
+    skipped and an AnnotationFailed/NarrativeFailed event emitted (skip-and-count);
+    plan, reflect, and map failures still propagate.
+    """
     if not retrievers:
         raise ValueError("at least one retriever is required")
     scope = ResearchScope(topic=topic) if isinstance(topic, str) else topic
@@ -497,10 +508,13 @@ def compile(
     ]
     narrative_value = None
     if narrative and findings:
-        narrative_output = counting_llm.complete_structured(
-            narrative_prompt(sub_questions, findings, coverage), NarrativeOutput
-        )
-        narrative_value = _build_narrative(narrative_output, findings)
+        try:
+            narrative_output = counting_llm.complete_structured(
+                narrative_prompt(sub_questions, findings, coverage), NarrativeOutput
+            )
+            narrative_value = _build_narrative(narrative_output, findings)
+        except StructuredOutputError as exc:
+            _emit(on_event, NarrativeFailed(reason=str(exc)))
 
     return ResearchReport(
         scope=scope,

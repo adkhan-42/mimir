@@ -197,6 +197,8 @@ asserts), not wording — wording is yours, manager reviews at PR. Requirements:
 - `budget`/`narrative` params: absent from the signature until phase 3 (additive then, no churn).
 - Retriever/verifier/fetch exceptions: caught, treated as empty/failed for that call, run continues.
   LLM exceptions: **propagate** (a dead LLM means no plan/annotate/map — nothing honest to emit).
+  (ruling 2026-08-07: annotate + narrative tolerate StructuredOutputError —
+  skip-and-count with events; plan/reflect/map still propagate)
 - `SourcesRetrieved.new_this_iteration` == `total` in phase 2 (single iteration).
 - Source↔sub-question association comes from the *query lineage*, not LLM judgment.
 - `generated_at`: `datetime.now(timezone.utc)`; the golden test pins it during serialization.

@@ -176,7 +176,8 @@ assemble (§6); narrate if narrative=True (§7)
 - `uv run pytest` green (phases 1–2 untouched and green), `ruff check` clean.
 - `Budget` and the new `compile` params are the only top-level export additions.
 - No threads/async/new dependencies. LLM exceptions still propagate; retriever/verifier/fetch
-  exceptions still fail-soft per call.
+  exceptions still fail-soft per call. (ruling 2026-08-07: annotate + narrative tolerate
+  StructuredOutputError — skip-and-count with events; plan/reflect/map still propagate)
 - The guard can never spin: every stop reason is reachable and tested.
 
 ## 11. Pinned answers
