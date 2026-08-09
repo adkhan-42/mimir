@@ -526,7 +526,7 @@ class FakeRetriever:
 Run: `uv run pytest tests/test_fakes.py -q`
 Expected: PASS (3 tests). Also run the full suite to confirm the widened fake signatures break nothing: `uv run pytest -q` — Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mimir/fakes/llm.py src/mimir/fakes/retriever.py tests/test_fakes.py
