@@ -14,8 +14,9 @@ across injected retrievers, verifies findings against real sources, and compiles
 
 Design spec: [`docs/specs/2026-08-01-mimir-design.md`](docs/specs/2026-08-01-mimir-design.md)
 
-Status: **phases 1–4 merged** — contract, linear pass, agentic loop, and CLI + live web retriever
-all green. Named for the Norse keeper of knowledge.
+Status: **phases 1–5 merged** — contract, linear pass, agentic loop, CLI + live web retriever,
+and the fail-soft core (transient LLM errors, invalid output, and retriever outages now
+degrade to honest partial reports instead of losing the run). Named for the Norse keeper of knowledge.
 
 ## CLI
 

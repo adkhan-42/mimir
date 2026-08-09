@@ -10,7 +10,9 @@ GOLDEN_PATH = Path(__file__).parent / "golden" / "report_v1.json"
 
 def test_report_json_round_trips_and_matches_generated_golden():
     original = make_valid_report()
-    serialized = original.model_dump_json()
+    # stop_reason is excluded so the frozen v1 golden (a legacy report without
+    # the field) stays byte-identical; validation still proves legacy JSON loads.
+    serialized = original.model_dump_json(exclude={"stop_reason"})
     restored = ResearchReport.model_validate_json(serialized)
 
     assert restored == original

@@ -1504,7 +1504,7 @@ degrade to honest partial reports instead of losing the run). Named for the Nors
 Run: `rtk test uv run pytest` and `uv run ruff check`
 Expected: both green. If any untouched test fails, the failure is a real regression from an earlier task — fix it before committing.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tests/golden/ README.md
