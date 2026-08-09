@@ -1463,7 +1463,7 @@ e) `main()` — wrap `compile` and use atomic writes:
 Run: `uv run pytest tests/test_cli.py -q`
 Expected: PASS (all pre-existing CLI tests plus the five new ones; `EXPECTED_HAPPY_PROGRESS` is unchanged because `detail` is `None` on the happy path).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mimir/cli.py tests/test_cli.py

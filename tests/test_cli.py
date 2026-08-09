@@ -11,7 +11,7 @@ from mimir.engine.schemas import (
     PlanOutput,
     ReflectOutput,
 )
-from mimir.ports import StructuredOutputError
+from mimir.ports import LLMCallError, StructuredOutputError
 
 EXPECTED_HAPPY_PROGRESS = [
     "── iteration 1",
@@ -318,3 +318,81 @@ def test_22_load_dotenv_runs_before_credential_check(tmp_path, monkeypatch):
 
     assert rc == 2
     assert calls == [((), {})]
+
+
+def test_23_plan_llm_call_error_returns_1_clean_message_no_files(tmp_path, capsys):
+    out = tmp_path / "out"
+    llm = FakeLLM({PlanOutput: [LLMCallError("rate limited")]})
+
+    rc = main(["Topic", "--out", str(out)], retrievers=[_happy_retriever()], llm=llm)
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "error: LLM call failed: rate limited" in err
+    assert "Traceback" not in err
+    assert not (out / "report.json").exists()
+
+
+def test_24_keyboard_interrupt_returns_130(tmp_path, capsys):
+    llm = FakeLLM({PlanOutput: [KeyboardInterrupt()]})
+
+    rc = main(["Topic", "--out", str(tmp_path / "out")], retrievers=[_happy_retriever()], llm=llm)
+
+    assert rc == 130
+    assert "interrupted" in capsys.readouterr().err
+
+
+def test_25_search_failure_prints_warning_and_writes_error_stop_report(tmp_path, capsys):
+    out = tmp_path / "out"
+    retriever = FakeRetriever(
+        "fake-retriever", {}, search_errors={"q1": RuntimeError("tavily down")}
+    )
+    llm = FakeLLM({PlanOutput: [_plan(["Q1?"], [(0, "q1")])]})
+
+    rc = main(["Topic", "--out", str(out)], retrievers=[retriever], llm=llm)
+
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "search failed: fake-retriever (tavily down)" in err
+    assert "stopped: error (all 1 retriever searches failed this iteration)" in err
+    report = ResearchReport.model_validate_json((out / "report.json").read_text(encoding="utf-8"))
+    assert report.stop_reason == "error"
+
+
+def test_26_atomic_write_leaves_no_tmp_files(tmp_path):
+    out = tmp_path / "out"
+
+    rc = main(["Topic", "--out", str(out)], retrievers=[_happy_retriever()], llm=_happy_llm())
+
+    assert rc == 0
+    assert sorted(path.name for path in out.iterdir()) == ["report.json", "report.md"]
+
+
+def test_27_invalid_llm_output_prints_warning(tmp_path, capsys):
+    llm = FakeLLM(
+        {
+            PlanOutput: [_plan(["Q1?"], [(3, "bad"), (0, "q1")])],
+            AnnotationOutput: [_annotation("Alpha claim", "Alpha evidence for Q1.", [0])],
+            MapOutput: [_mapped([(0, "strong", [0])])],
+            NarrativeOutput: [
+                NarrativeOutput(
+                    executive_summary="Summary.",
+                    per_theme_synthesis=[
+                        NarrativeTheme(theme="Theme", text="Answered.", finding_indices=[0])
+                    ],
+                )
+            ],
+        }
+    )
+
+    rc = main(
+        ["Topic", "--out", str(tmp_path / "out")],
+        retrievers=[_rejected_quote_retriever()],
+        llm=llm,
+    )
+
+    assert rc == 0
+    assert (
+        "invalid llm output: plan (sub-question index out of range: 3)"
+        in capsys.readouterr().err
+    )
