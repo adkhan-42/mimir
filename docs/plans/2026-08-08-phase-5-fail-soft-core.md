@@ -381,7 +381,7 @@ Note: `ModelHTTPError` is a subclass of `ModelAPIError`, and both are caught by 
 Run: `uv run pytest tests/test_adapters_pydantic_ai_llm.py -q`
 Expected: PASS (all 13 tests, including the updated test_13).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mimir/adapters/pydantic_ai_llm.py tests/test_adapters_pydantic_ai_llm.py

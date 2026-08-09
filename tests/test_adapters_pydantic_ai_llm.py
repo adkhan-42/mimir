@@ -1,3 +1,4 @@
+import httpx
 import pydantic_ai
 import pytest
 from pydantic import Field
@@ -6,7 +7,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from mimir import DocModelBase
 from mimir.adapters.pydantic_ai_llm import PydanticAILLM
-from mimir.ports import LLMClient, StructuredOutputError
+from mimir.ports import LLMCallError, LLMClient, StructuredOutputError
 
 
 class ScriptedOutput(DocModelBase):
@@ -103,7 +104,7 @@ def test_13_non_validation_model_behavior_propagates(monkeypatch):
     )
 
     llm = PydanticAILLM(model="openai:gpt-5")
-    with pytest.raises(pydantic_ai.exceptions.UnexpectedModelBehavior, match="content filtered"):
+    with pytest.raises(LLMCallError, match="content filtered"):
         llm.complete_structured("prompt", ScriptedOutput)
 
 
@@ -181,3 +182,112 @@ def test_15_exhausted_retries_surface_structured_output_error(monkeypatch):
 
 def test_pydantic_ai_llm_conforms_to_llm_client_protocol():
     assert isinstance(PydanticAILLM(model="test"), LLMClient)
+
+
+def test_16_transient_429_is_retried_then_succeeds(monkeypatch):
+    attempts: list[int] = []
+    sleeps: list[float] = []
+
+    class StubResult:
+        output = ScriptedOutput(answer="42", score=42)
+
+    class FlakyAgent:
+        def run_sync(self, prompt):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise pydantic_ai.exceptions.ModelHTTPError(429, "openai:gpt-5", "rate limited")
+            return StubResult()
+
+    monkeypatch.setattr(
+        pydantic_ai, "Agent", lambda model, output_type, retries=None: FlakyAgent()
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5", max_attempts=3, base_delay=1.0, sleep=sleeps.append)
+    result = llm.complete_structured("prompt", ScriptedOutput)
+
+    assert isinstance(result, ScriptedOutput)
+    assert len(attempts) == 2
+    assert sleeps == [1.0]
+
+
+def test_17_exhausted_retries_raise_llm_call_error(monkeypatch):
+    attempts: list[int] = []
+    sleeps: list[float] = []
+
+    class AlwaysDown:
+        def run_sync(self, prompt):
+            attempts.append(1)
+            raise pydantic_ai.exceptions.ModelHTTPError(503, "openai:gpt-5", "unavailable")
+
+    monkeypatch.setattr(
+        pydantic_ai, "Agent", lambda model, output_type, retries=None: AlwaysDown()
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5", max_attempts=3, base_delay=1.0, sleep=sleeps.append)
+    with pytest.raises(LLMCallError, match="503"):
+        llm.complete_structured("prompt", ScriptedOutput)
+
+    assert len(attempts) == 3
+    assert sleeps == [1.0, 2.0]
+
+
+def test_18_auth_error_is_not_retried(monkeypatch):
+    attempts: list[int] = []
+
+    class Unauthorized:
+        def run_sync(self, prompt):
+            attempts.append(1)
+            raise pydantic_ai.exceptions.ModelHTTPError(401, "openai:gpt-5", "bad key")
+
+    monkeypatch.setattr(
+        pydantic_ai, "Agent", lambda model, output_type, retries=None: Unauthorized()
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5", max_attempts=3, base_delay=1.0, sleep=lambda s: None)
+    with pytest.raises(LLMCallError, match="401"):
+        llm.complete_structured("prompt", ScriptedOutput)
+
+    assert len(attempts) == 1
+
+
+def test_19_transport_error_is_retried_then_raises_llm_call_error(monkeypatch):
+    attempts: list[int] = []
+
+    class NoNetwork:
+        def run_sync(self, prompt):
+            attempts.append(1)
+            raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(
+        pydantic_ai, "Agent", lambda model, output_type, retries=None: NoNetwork()
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5", max_attempts=2, base_delay=0.0, sleep=lambda s: None)
+    with pytest.raises(LLMCallError, match="connection refused"):
+        llm.complete_structured("prompt", ScriptedOutput)
+
+    assert len(attempts) == 2
+
+
+def test_20_agent_run_error_surfaces_as_llm_call_error(monkeypatch):
+    attempts: list[int] = []
+
+    class QuotaExceeded:
+        def run_sync(self, prompt):
+            attempts.append(1)
+            raise pydantic_ai.exceptions.UsageLimitExceeded("quota exhausted")
+
+    monkeypatch.setattr(
+        pydantic_ai, "Agent", lambda model, output_type, retries=None: QuotaExceeded()
+    )
+
+    llm = PydanticAILLM(model="openai:gpt-5", max_attempts=3, base_delay=1.0, sleep=lambda s: None)
+    with pytest.raises(LLMCallError, match="quota exhausted"):
+        llm.complete_structured("prompt", ScriptedOutput)
+
+    assert len(attempts) == 1
+
+
+def test_21_max_attempts_zero_raises_value_error():
+    with pytest.raises(ValueError, match="max_attempts must be >= 1"):
+        PydanticAILLM(model="openai:gpt-5", max_attempts=0)
