@@ -792,7 +792,7 @@ and add `stop_reason=stop_reason,` to the `ResearchReport(...)` call (after `ite
 Run: `uv run pytest tests/test_engine_pipeline.py -q`
 Expected: PASS, including the five new tests. Note `test_out_of_range_llm_index_raises_value_error_without_a_report` still passes here — the plan-index change lands in Task 5.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mimir/engine/pipeline.py tests/test_engine_pipeline.py
@@ -1278,7 +1278,7 @@ h) `compile()` docstring — replace with:
 Run: `uv run pytest tests/test_engine_pipeline.py tests/test_engine_loop.py -q`
 Expected: PASS — including the eight new/replaced tests and all pre-existing engine tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mimir/engine/pipeline.py tests/test_engine_pipeline.py

@@ -5,12 +5,15 @@ from ..budget import Budget
 from ..events import (
     AnnotationFailed,
     CoverageMapped,
+    FetchFailed,
     GapDetected,
+    InvalidLLMOutput,
     IterationStarted,
     LoopStopped,
     MimirEvent,
     NarrativeFailed,
     QuoteRejected,
+    SearchFailed,
     SourcesRetrieved,
 )
 from ..findings import (
@@ -23,7 +26,7 @@ from ..findings import (
     ThemeSynthesis,
 )
 from ..items import RetrievedItem, SourceRef
-from ..ports import LLMClient, OnEvent, Retriever, StructuredOutputError, Verifier
+from ..ports import LLMCallError, LLMClient, OnEvent, Retriever, StructuredOutputError, Verifier
 from ..report import FunnelStage, ResearchReport
 from ..scope import ResearchScope, SearchFilters
 from ..text import normalize_text, quote_contained
@@ -44,12 +47,6 @@ _DEPTH_MAX_ITERATIONS = {"shallow": 1, "standard": 3, "deep": 6}
 def _emit(on_event: OnEvent | None, event: MimirEvent) -> None:
     if on_event is not None:
         on_event(event)
-
-
-def _index(index: int, size: int, label: str) -> int:
-    if index < 0 or index >= size:
-        raise ValueError(f"{label} index out of range: {index}")
-    return index
 
 
 def _search_filters(scope: ResearchScope) -> SearchFilters:
@@ -81,6 +78,7 @@ def _fetch(
     survivor_ids: list[str],
     evidence: dict[str, EvidenceText],
     processed_ids: set[str],
+    on_event: OnEvent | None,
 ) -> int:
     """Fetch full text for new survivors lacking it; returns the number of calls made."""
     calls = 0
@@ -93,7 +91,8 @@ def _fetch(
         calls += 1
         try:
             fetched = record.retriever.fetch_text(record.item)
-        except Exception:
+        except Exception as exc:
+            _emit(on_event, FetchFailed(source_id=source_id, reason=str(exc)))
             continue
         if fetched:
             record.text = fetched
@@ -150,17 +149,39 @@ def _build_coverage(
     findings: list[Finding],
     sub_questions: list[SubQuestion],
     verifier: Verifier | None,
+    on_event: OnEvent | None,
 ) -> tuple[list[Coverage], list[Contradiction]]:
     mapped_coverage: dict[str, Coverage] = {}
     for coverage in mapped.coverage:
-        question_index = _index(coverage.sub_question_index, len(sub_questions), "sub-question")
-        question_id = sub_questions[question_index].id
+        if not 0 <= coverage.sub_question_index < len(sub_questions):
+            _emit(
+                on_event,
+                InvalidLLMOutput(
+                    stage="map",
+                    reason=f"sub-question index out of range: {coverage.sub_question_index}",
+                ),
+            )
+            continue
+        question_id = sub_questions[coverage.sub_question_index].id
         if question_id in mapped_coverage:
-            raise ValueError(f"duplicate coverage for {question_id}")
-        supporter_ids = [
-            findings[_index(index, len(findings), "finding")].id
-            for index in coverage.supporting_finding_indices
-        ]
+            _emit(
+                on_event,
+                InvalidLLMOutput(stage="map", reason=f"duplicate coverage for {question_id}"),
+            )
+            continue
+        supporter_ids: list[str] = []
+        for index in coverage.supporting_finding_indices:
+            if not 0 <= index < len(findings):
+                _emit(
+                    on_event,
+                    InvalidLLMOutput(
+                        stage="map", reason=f"finding index out of range: {index}"
+                    ),
+                )
+                continue
+            finding_id = findings[index].id
+            if finding_id not in supporter_ids:
+                supporter_ids.append(finding_id)
         if not supporter_ids:
             strength = "absent"
         elif coverage.strength == "absent":
@@ -192,10 +213,29 @@ def _build_coverage(
 
     contradictions: list[Contradiction] = []
     for contradiction in mapped.contradictions:
-        left = _index(contradiction.finding_index_a, len(findings), "finding")
-        right = _index(contradiction.finding_index_b, len(findings), "finding")
+        left = contradiction.finding_index_a
+        right = contradiction.finding_index_b
+        if not (0 <= left < len(findings)) or not (0 <= right < len(findings)):
+            _emit(
+                on_event,
+                InvalidLLMOutput(
+                    stage="map",
+                    reason=(
+                        "contradiction finding index out of range: "
+                        f"{contradiction.finding_index_a}, {contradiction.finding_index_b}"
+                    ),
+                ),
+            )
+            continue
         if left == right:
-            raise ValueError("contradiction must reference distinct findings")
+            _emit(
+                on_event,
+                InvalidLLMOutput(
+                    stage="map",
+                    reason=f"contradiction references the same finding twice: {left}",
+                ),
+            )
+            continue
         contradictions.append(
             Contradiction(
                 finding_a_id=findings[left].id,
@@ -227,13 +267,27 @@ def _annotate_survivors(
             annotation = llm.complete_structured(
                 annotate_prompt(source_text, sub_questions), AnnotationOutput
             )
-        except StructuredOutputError as exc:
+        except (StructuredOutputError, LLMCallError) as exc:
             _emit(on_event, AnnotationFailed(source_id=source_id, reason=str(exc)))
             continue
         for annotated in annotation.findings:
-            question_ids = [
-                sub_questions[_index(index, len(sub_questions), "sub-question")].id
+            if any(
+                not 0 <= index < len(sub_questions)
                 for index in annotated.sub_question_indices
+            ):
+                _emit(
+                    on_event,
+                    InvalidLLMOutput(
+                        stage="annotate",
+                        reason=(
+                            "sub-question index out of range in finding: "
+                            f"{annotated.text}"
+                        ),
+                    ),
+                )
+                continue
+            question_ids = [
+                sub_questions[index].id for index in annotated.sub_question_indices
             ]
             quote = annotated.evidence_quote
             if quote is not None and not quote_contained(quote, source_text):
@@ -321,9 +375,15 @@ def compile(
 ) -> ResearchReport:
     """Run Mimir's agentic research loop: plan once, then reflect/re-query until done.
 
-    Annotate and narrative tolerate StructuredOutputError — the failed source is
-    skipped and an AnnotationFailed/NarrativeFailed event emitted (skip-and-count);
-    plan, reflect, and map failures still propagate.
+    Once planning succeeds, compile() always returns a ResearchReport. Annotate
+    and narrative tolerate LLM failures (StructuredOutputError and LLMCallError)
+    as skip-and-count with AnnotationFailed/NarrativeFailed events; map/reflect
+    failures stop the loop with stop_reason="error" and a partial report.
+    Retriever failures are fail-open with SearchFailed/FetchFailed events, and
+    an iteration where every search failed stops with "error", never
+    "convergence". Plan failures raise. Semantically invalid LLM output
+    (out-of-range indices, duplicate coverage, self-contradictions) is skipped
+    with InvalidLLMOutput events.
     """
     if not retrievers:
         raise ValueError("at least one retriever is required")
@@ -342,8 +402,16 @@ def compile(
     pending: list[tuple[str, str]] = []
     ledger: set[str] = set()
     for query in planned.queries:
-        question_index = _index(query.sub_question_index, len(sub_questions), "sub-question")
-        question_id = sub_questions[question_index].id
+        if not 0 <= query.sub_question_index < len(sub_questions):
+            _emit(
+                on_event,
+                InvalidLLMOutput(
+                    stage="plan",
+                    reason=f"sub-question index out of range: {query.sub_question_index}",
+                ),
+            )
+            continue
+        question_id = sub_questions[query.sub_question_index].id
         normalized = normalize_text(query.text)
         if normalized and normalized not in ledger:
             ledger.add(normalized)
@@ -351,6 +419,9 @@ def compile(
 
     filters = _search_filters(scope)
     deduper = Deduper()
+    # Initialized empty so the all-searches-fail stop (which breaks before the
+    # first deduper.result() call) still assembles a valid empty report.
+    result = deduper.result()
     findings: list[Finding] = []
     processed_ids: set[str] = set()
     rabbit_holes: list[RabbitHole] = []
@@ -363,6 +434,7 @@ def compile(
     iteration = 0
     survivor_ids: list[str] = []
     stop_reason = ""
+    stop_detail: str | None = None
 
     while True:
         iteration += 1
@@ -372,12 +444,20 @@ def compile(
         pending = []
         received_this_iteration = 0
         retrieved_batch: list[tuple[RetrievedItem, Retriever, set[str]]] = []
+        searches_run = 0
+        search_failures = 0
         for question_id, query in iteration_queries:
             for retriever in retrievers:
                 retriever_calls += 1
+                searches_run += 1
                 try:
                     items = retriever.search(query, filters)
-                except Exception:
+                except Exception as exc:
+                    _emit(
+                        on_event,
+                        SearchFailed(retriever=retriever.name, query=query, reason=str(exc)),
+                    )
+                    search_failures += 1
                     items = []
                 received_this_iteration += len(items)
                 retrieved_batch.extend((item, retriever, {question_id}) for item in items)
@@ -387,10 +467,15 @@ def compile(
             SourcesRetrieved(total=total_received, new_this_iteration=received_this_iteration),
         )
 
+        if searches_run and search_failures == searches_run:
+            stop_reason = "error"
+            stop_detail = f"all {search_failures} retriever searches failed this iteration"
+            break
+
         new_source_ids = deduper.add(retrieved_batch)
         result = deduper.result()
         survivor_ids = _screen(result, scope.depth)
-        retriever_calls += _fetch(survivor_ids, result.evidence, processed_ids)
+        retriever_calls += _fetch(survivor_ids, result.evidence, processed_ids, on_event)
 
         new_findings = _annotate_survivors(
             survivor_ids,
@@ -432,10 +517,17 @@ def compile(
             findings = [replacements.get(finding.id, finding) for finding in findings]
 
         counts = _coverage_counts(sub_questions, findings, survivor_ids, result)
-        mapped = counting_llm.complete_structured(
-            map_prompt(sub_questions, findings, counts), MapOutput
+        try:
+            mapped = counting_llm.complete_structured(
+                map_prompt(sub_questions, findings, counts), MapOutput
+            )
+        except (StructuredOutputError, LLMCallError) as exc:
+            stop_reason = "error"
+            stop_detail = f"map failed: {exc}"
+            break
+        coverage, new_contradictions = _build_coverage(
+            mapped, findings, sub_questions, verifier, on_event
         )
-        coverage, new_contradictions = _build_coverage(mapped, findings, sub_questions, verifier)
         for contradiction in new_contradictions:
             pair = (contradiction.finding_a_id, contradiction.finding_b_id)
             if pair not in seen_contradiction_pairs:
@@ -463,17 +555,31 @@ def compile(
         elif max_iterations is not None and iteration >= max_iterations:
             stop_reason = "max_iterations"
         else:
-            reflected = counting_llm.complete_structured(
-                reflect_prompt(sub_questions, findings, counts, gaps, sorted(ledger)),
-                ReflectOutput,
-            )
+            try:
+                reflected = counting_llm.complete_structured(
+                    reflect_prompt(sub_questions, findings, counts, gaps, sorted(ledger)),
+                    ReflectOutput,
+                )
+            except (StructuredOutputError, LLMCallError) as exc:
+                stop_reason = "error"
+                stop_detail = f"reflect failed: {exc}"
+                break
             _add_rabbit_holes(reflected, findings, rabbit_holes, seen_rabbit_questions)
             fresh: list[tuple[str, str]] = []
             for follow_up in reflected.follow_ups:
-                question_index = _index(
-                    follow_up.sub_question_index, len(sub_questions), "sub-question"
-                )
-                question_id = sub_questions[question_index].id
+                if not 0 <= follow_up.sub_question_index < len(sub_questions):
+                    _emit(
+                        on_event,
+                        InvalidLLMOutput(
+                            stage="reflect",
+                            reason=(
+                                "sub-question index out of range: "
+                                f"{follow_up.sub_question_index}"
+                            ),
+                        ),
+                    )
+                    continue
+                question_id = sub_questions[follow_up.sub_question_index].id
                 normalized = normalize_text(follow_up.text)
                 if normalized in ledger:
                     continue
@@ -485,7 +591,7 @@ def compile(
             stop_reason = "convergence"
         break
 
-    _emit(on_event, LoopStopped(reason=stop_reason))
+    _emit(on_event, LoopStopped(reason=stop_reason, detail=stop_detail))
 
     final_sources: list[SourceRef] = []
     included_ids: set[str] = set()
@@ -503,9 +609,13 @@ def compile(
             )
             included_ids.add(source.id)
 
-    unresolved_gaps = [
-        item.sub_question_id for item in coverage if item.strength in {"thin", "absent"}
-    ]
+    if coverage:
+        unresolved_gaps = [
+            item.sub_question_id for item in coverage if item.strength in {"thin", "absent"}
+        ]
+    else:
+        # Map never ran (error stop): every question is honestly unresolved.
+        unresolved_gaps = [question.id for question in sub_questions]
     narrative_value = None
     if narrative and findings:
         try:
@@ -513,7 +623,7 @@ def compile(
                 narrative_prompt(sub_questions, findings, coverage), NarrativeOutput
             )
             narrative_value = _build_narrative(narrative_output, findings)
-        except StructuredOutputError as exc:
+        except (StructuredOutputError, LLMCallError) as exc:
             _emit(on_event, NarrativeFailed(reason=str(exc)))
 
     return ResearchReport(
@@ -540,6 +650,7 @@ def compile(
         ],
         verifier=verifier.name if verifier else None,
         iterations_run=iteration,
+        stop_reason=stop_reason,
         unresolved_gaps=unresolved_gaps,
         narrative=narrative_value,
         generated_at=datetime.now(UTC),

@@ -19,15 +19,24 @@ from mimir.engine.prompts import annotate_prompt, map_prompt, plan_prompt
 from mimir.engine.schemas import (
     AnnotatedFinding,
     AnnotationOutput,
+    MapContradiction,
     MapCoverage,
     MapOutput,
     NarrativeOutput,
     PlannedQuery,
     PlanOutput,
+    ReflectFollowUp,
     ReflectOutput,
 )
-from mimir.events import AnnotationFailed, NarrativeFailed
-from mimir.ports import StructuredOutputError
+from mimir.events import (
+    AnnotationFailed,
+    FetchFailed,
+    InvalidLLMOutput,
+    LoopStopped,
+    NarrativeFailed,
+    SearchFailed,
+)
+from mimir.ports import LLMCallError, StructuredOutputError
 
 GOLDEN_PATH = Path(__file__).parent / "golden" / "report_phase2.json"
 
@@ -299,19 +308,34 @@ def test_strong_coverage_is_capped_without_verified_supporter():
     assert report.coverage[0].strength == "thin"
 
 
-@pytest.mark.parametrize(
-    "plan_output",
-    [
-        PlanOutput(
-            sub_questions=["Question"], queries=[PlannedQuery(sub_question_index=1, text="query")]
-        ),
-    ],
-)
-def test_out_of_range_llm_index_raises_value_error_without_a_report(plan_output: PlanOutput):
-    llm = scripted_llm(plan_output=plan_output)
+def test_out_of_range_plan_query_index_is_skipped_with_event():
+    events = []
+    llm = FakeLLM(
+        {
+            PlanOutput: [
+                PlanOutput(
+                    sub_questions=["Question"],
+                    queries=[
+                        PlannedQuery(sub_question_index=1, text="bad query"),
+                        PlannedQuery(sub_question_index=0, text="query"),
+                    ],
+                )
+            ],
+            AnnotationOutput: [annotation()],
+            MapOutput: [mapped()],
+            ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
 
-    with pytest.raises(ValueError, match="sub-question index"):
-        compile("Topic", retrievers=[FakeRetriever("fake-retriever", {})], llm=llm)
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert len(report.findings) == 1
+    assert [event for event in events if isinstance(event, InvalidLLMOutput)] == [
+        InvalidLLMOutput(stage="plan", reason="sub-question index out of range: 1")
+    ]
 
 
 def test_compile_rejects_empty_retrievers():
@@ -414,3 +438,295 @@ def test_phase2_happy_path_matches_golden():
     if os.environ.get("GOLDEN_OVERWRITE") == "1":
         GOLDEN_PATH.write_text(serialized, encoding="utf-8")
     assert serialized == GOLDEN_PATH.read_text(encoding="utf-8")
+
+
+def test_annotate_llm_call_error_skips_source_and_emits_event():
+    events = []
+    llm = FakeLLM(
+        {
+            PlanOutput: [plan()],
+            AnnotationOutput: [LLMCallError("rate limited")],
+            MapOutput: [mapped(supporters=[])],
+            ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.findings == []
+    assert [event for event in events if isinstance(event, AnnotationFailed)] == [
+        AnnotationFailed(source_id="src_001", reason="rate limited")
+    ]
+    assert report.stop_reason == "convergence"
+
+
+def test_narrative_llm_call_error_emits_event_and_returns_null_narrative():
+    events = []
+    llm = FakeLLM(
+        {
+            PlanOutput: [plan()],
+            AnnotationOutput: [annotation()],
+            MapOutput: [mapped()],
+            NarrativeOutput: [LLMCallError("overloaded")],
+            ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile(
+        "Topic", retrievers=[retriever], llm=llm, on_event=events.append, narrative=True
+    )
+
+    assert report.narrative is None
+    assert [event for event in events if isinstance(event, NarrativeFailed)] == [
+        NarrativeFailed(reason="overloaded")
+    ]
+
+
+def test_all_searches_failing_stops_with_error_not_convergence():
+    events = []
+    llm = FakeLLM({PlanOutput: [plan()]})
+    retriever = FakeRetriever(
+        "fake-retriever", {}, search_errors={"query": RuntimeError("tavily down")}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.stop_reason == "error"
+    assert report.findings == []
+    assert report.unresolved_gaps == ["sq_001"]
+    assert report.model_validate(report.model_dump()) == report
+    assert [event for event in events if isinstance(event, SearchFailed)] == [
+        SearchFailed(retriever="fake-retriever", query="query", reason="tavily down")
+    ]
+    assert [event for event in events if isinstance(event, LoopStopped)] == [
+        LoopStopped(reason="error", detail="all 1 retriever searches failed this iteration")
+    ]
+
+
+def test_partial_search_failure_continues_normally():
+    events = []
+    llm = scripted_llm(annotation_output=annotation())
+    failing = FakeRetriever("failing", {}, search_errors={"query": RuntimeError("down")})
+    healthy = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[failing, healthy], llm=llm, on_event=events.append)
+
+    assert report.stop_reason == "convergence"
+    assert len(report.findings) == 1
+    assert [event for event in events if isinstance(event, SearchFailed)] == [
+        SearchFailed(retriever="failing", query="query", reason="down")
+    ]
+
+
+def test_fetch_failure_emits_event_and_keeps_snippet_tier():
+    events = []
+    llm = scripted_llm(annotation_output=annotation(quote="Snippet evidence."))
+    retriever = FakeRetriever(
+        "fake-retriever",
+        {"query": [item(snippet="Snippet evidence.")]},
+        fetch_errors={"Source": RuntimeError("fetch down")},
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.stop_reason == "convergence"
+    assert len(report.findings) == 1
+    assert [event for event in events if isinstance(event, FetchFailed)] == [
+        FetchFailed(source_id="src_001", reason="fetch down")
+    ]
+    assert report.sources[0].text_tier == "snippet"
+
+
+def test_map_llm_call_error_stops_with_error_and_partial_report():
+    events = []
+    llm = FakeLLM(
+        {
+            PlanOutput: [plan()],
+            AnnotationOutput: [annotation()],
+            MapOutput: [LLMCallError("rate limited")],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.stop_reason == "error"
+    assert report.coverage == []
+    assert len(report.findings) == 1
+    assert report.unresolved_gaps == ["sq_001"]
+    assert report.model_validate(report.model_dump()) == report
+    stops = [event for event in events if isinstance(event, LoopStopped)]
+    assert stops == [LoopStopped(reason="error", detail="map failed: rate limited")]
+
+
+def test_reflect_llm_call_error_stops_with_error_keeping_coverage():
+    events = []
+    llm = FakeLLM(
+        {
+            PlanOutput: [plan()],
+            AnnotationOutput: [annotation()],
+            MapOutput: [mapped(supporters=[0])],
+            ReflectOutput: [LLMCallError("context overflow")],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.stop_reason == "error"
+    assert report.coverage[0].strength == "thin"
+    assert len(report.findings) == 1
+    assert report.unresolved_gaps == ["sq_001"]
+    stops = [event for event in events if isinstance(event, LoopStopped)]
+    assert stops == [LoopStopped(reason="error", detail="reflect failed: context overflow")]
+
+
+def test_annotate_bad_finding_index_drops_finding_keeps_others():
+    events = []
+    mixed = AnnotationOutput(
+        findings=[
+            AnnotatedFinding(
+                text="Bad claim.",
+                evidence_quote=None,
+                confidence="low",
+                sub_question_indices=[9],
+            ),
+            AnnotatedFinding(
+                text="The evidence supports the claim.",
+                evidence_quote="Evidence supports the claim.",
+                confidence="high",
+                sub_question_indices=[0],
+            ),
+        ]
+    )
+    llm = FakeLLM(
+        {
+            PlanOutput: [plan()],
+            AnnotationOutput: [mixed],
+            MapOutput: [mapped(supporters=[0])],
+            ReflectOutput: [ReflectOutput(follow_ups=[], rabbit_holes=[])],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert [finding.text for finding in report.findings] == ["The evidence supports the claim."]
+    assert [event for event in events if isinstance(event, InvalidLLMOutput)] == [
+        InvalidLLMOutput(
+            stage="annotate", reason="sub-question index out of range in finding: Bad claim."
+        )
+    ]
+
+
+def test_map_duplicate_coverage_keeps_first_and_emits_event():
+    events = []
+    duplicate = MapOutput(
+        coverage=[
+            MapCoverage(sub_question_index=0, strength="thin", supporting_finding_indices=[0]),
+            MapCoverage(sub_question_index=0, strength="strong", supporting_finding_indices=[0]),
+        ],
+        contradictions=[],
+    )
+    llm = scripted_llm(annotation_output=annotation(), map_output=duplicate)
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.coverage[0].strength == "thin"
+    assert [event for event in events if isinstance(event, InvalidLLMOutput)] == [
+        InvalidLLMOutput(stage="map", reason="duplicate coverage for sq_001")
+    ]
+
+
+def test_map_bad_supporter_index_dropped_entry_kept():
+    events = []
+    sloppy = MapOutput(
+        coverage=[
+            MapCoverage(
+                sub_question_index=0, strength="thin", supporting_finding_indices=[0, 4, 0]
+            )
+        ],
+        contradictions=[],
+    )
+    llm = scripted_llm(annotation_output=annotation(), map_output=sloppy)
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.coverage[0].supporting_finding_ids == ["f_001"]
+    assert [event for event in events if isinstance(event, InvalidLLMOutput)] == [
+        InvalidLLMOutput(stage="map", reason="finding index out of range: 4")
+    ]
+
+
+def test_map_self_contradiction_skipped_with_event():
+    events = []
+    self_pair = MapOutput(
+        coverage=[
+            MapCoverage(sub_question_index=0, strength="thin", supporting_finding_indices=[0])
+        ],
+        contradictions=[MapContradiction(finding_index_a=0, finding_index_b=0, note="self")],
+    )
+    llm = scripted_llm(annotation_output=annotation(), map_output=self_pair)
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.contradictions == []
+    assert [event for event in events if isinstance(event, InvalidLLMOutput)] == [
+        InvalidLLMOutput(
+            stage="map", reason="contradiction references the same finding twice: 0"
+        )
+    ]
+
+
+def test_reflect_bad_follow_up_index_skipped_valid_one_reruns():
+    events = []
+    llm = FakeLLM(
+        {
+            PlanOutput: [plan()],
+            AnnotationOutput: [annotation()],
+            MapOutput: [mapped(supporters=[]), mapped(supporters=[])],
+            ReflectOutput: [
+                ReflectOutput(
+                    follow_ups=[
+                        ReflectFollowUp(sub_question_index=7, text="bad follow-up"),
+                        ReflectFollowUp(sub_question_index=0, text="follow-up query"),
+                    ],
+                    rabbit_holes=[],
+                )
+            ],
+        }
+    )
+    retriever = FakeRetriever(
+        "fake-retriever", {"query": [item(full_text="Evidence supports the claim.")]}
+    )
+
+    report = compile("Topic", retrievers=[retriever], llm=llm, on_event=events.append)
+
+    assert report.iterations_run == 2
+    assert [query for query, _ in retriever.calls] == ["query", "follow-up query"]
+    assert [event for event in events if isinstance(event, InvalidLLMOutput)] == [
+        InvalidLLMOutput(stage="reflect", reason="sub-question index out of range: 7")
+    ]
