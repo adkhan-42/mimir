@@ -4,12 +4,15 @@ from .engine.pipeline import compile
 from .events import (
     AnnotationFailed,
     CoverageMapped,
+    FetchFailed,
     GapDetected,
+    InvalidLLMOutput,
     IterationStarted,
     LoopStopped,
     MimirEvent,
     NarrativeFailed,
     QuoteRejected,
+    SearchFailed,
     SourcesRetrieved,
 )
 from .fakes import FakeLLM, FakeRetriever, FakeVerifier
@@ -24,7 +27,15 @@ from .findings import (
     Verification,
 )
 from .items import RetrievedItem, SourceRef
-from .ports import LLMClient, OnEvent, Retriever, StructuredOutputError, VerdictModel, Verifier
+from .ports import (
+    LLMCallError,
+    LLMClient,
+    OnEvent,
+    Retriever,
+    StructuredOutputError,
+    VerdictModel,
+    Verifier,
+)
 from .report import FunnelStage, ResearchReport
 from .scope import RecencyWindow, ResearchScope, SearchFilters
 from .text import normalize_text, quote_contained
@@ -53,15 +64,19 @@ __all__ = [
     "VerdictModel",
     "Retriever",
     "LLMClient",
+    "LLMCallError",
     "StructuredOutputError",
     "Verifier",
     "OnEvent",
     "MimirEvent",
     "IterationStarted",
+    "InvalidLLMOutput",
     "SourcesRetrieved",
     "CoverageMapped",
+    "FetchFailed",
     "GapDetected",
     "QuoteRejected",
+    "SearchFailed",
     "LoopStopped",
     "AnnotationFailed",
     "NarrativeFailed",

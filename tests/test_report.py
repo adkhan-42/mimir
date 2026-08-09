@@ -123,3 +123,7 @@ def test_verifier_allows_strong_coverage_with_verified_finding(valid_report):
 def test_report_rejects_zero_iterations():
     with pytest.raises(ValidationError):
         make_valid_report(iterations_run=0)
+
+
+def test_stop_reason_defaults_to_none_for_legacy_reports(valid_report):
+    assert valid_report.stop_reason is None

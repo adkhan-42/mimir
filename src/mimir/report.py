@@ -39,6 +39,7 @@ class ResearchReport(VersionedModel):
     provenance: list[FunnelStage]
     verifier: str | None = None
     iterations_run: int = Field(ge=1)
+    stop_reason: str | None = None  # None only for legacy JSON; compile() always sets it
     unresolved_gaps: list[str]
     narrative: Narrative | None
     generated_at: datetime

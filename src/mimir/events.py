@@ -40,7 +40,30 @@ class QuoteRejected(DocModelBase):
 class LoopStopped(DocModelBase):
     model_config = ConfigDict(frozen=True)
 
-    reason: Literal["coverage", "budget", "convergence", "max_iterations"]
+    reason: Literal["coverage", "budget", "convergence", "max_iterations", "error"]
+    detail: str | None = None
+
+
+class SearchFailed(DocModelBase):
+    model_config = ConfigDict(frozen=True)
+
+    retriever: str
+    query: str
+    reason: str
+
+
+class FetchFailed(DocModelBase):
+    model_config = ConfigDict(frozen=True)
+
+    source_id: str
+    reason: str
+
+
+class InvalidLLMOutput(DocModelBase):
+    model_config = ConfigDict(frozen=True)
+
+    stage: Literal["plan", "annotate", "map", "reflect"]
+    reason: str
 
 
 class AnnotationFailed(DocModelBase):
@@ -65,4 +88,7 @@ MimirEvent = (
     | LoopStopped
     | AnnotationFailed
     | NarrativeFailed
+    | SearchFailed
+    | FetchFailed
+    | InvalidLLMOutput
 )

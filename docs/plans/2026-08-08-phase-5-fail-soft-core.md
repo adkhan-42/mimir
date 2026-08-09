@@ -159,7 +159,7 @@ MimirEvent = (
 Run: `uv run pytest tests/test_scope.py tests/test_report.py -q`
 Expected: PASS (the parametrized forbid-extra test now covers the new events; legacy-default test passes).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mimir/ports.py src/mimir/events.py src/mimir/report.py src/mimir/__init__.py tests/conftest.py tests/test_report.py

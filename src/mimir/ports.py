@@ -25,11 +25,28 @@ class Retriever(Protocol):
 
 @runtime_checkable
 class LLMClient(Protocol):
+    """Structured-output LLM port.
+
+    Implementations must raise only two error types from complete_structured:
+    StructuredOutputError (output failed schema validation after output retries)
+    and LLMCallError (the call itself failed after the adapter's own retries).
+    """
+
     def complete_structured[T: DocModelBase](self, prompt: str, schema: type[T]) -> T: ...
 
 
 class StructuredOutputError(Exception):
     """LLM output failed structured-schema validation after retries (LLMClient contract)."""
+
+
+class LLMCallError(Exception):
+    """The LLM call itself failed after the adapter's retries (LLMCallError contract).
+
+    Raised for rate limits, 5xx, network errors, auth failures, and context
+    overflows — anything where the model never produced output to validate.
+    Adapters retry transient causes internally first; this surfaces only after
+    those retries are exhausted (or immediately for non-retryable causes).
+    """
 
 
 @runtime_checkable
