@@ -61,7 +61,7 @@ class SourceCheckpoint(DocModelBase):
 class Checkpoint(DocModelBase):
     """Full engine state at an iteration boundary."""
 
-    version: Literal[1] = 1
+    version: int = 1
     scope: ResearchScope
     narrative: bool
     iteration: int  # last completed iteration; 0 = plan done, loop not started
@@ -82,8 +82,9 @@ class Checkpoint(DocModelBase):
     llm_calls: int
 ```
 
-`version` is the forward-compat hook: loading a checkpoint with an unknown
-version is a clean error, never a best-effort guess.
+`version` is the forward-compat hook: it is a plain `int` (not a `Literal`) so
+that a checkpoint with an unknown version *can* be parsed and then rejected
+with a clean error, never a best-effort guess.
 
 `Checkpoint` and `SourceCheckpoint` are re-exported from `mimir`.
 
@@ -105,11 +106,12 @@ pipeline never reaches into `_records`:
 
 - `export() -> list[SourceCheckpoint]` — one entry per merged record, in
   creation order (this preserves `src_NNN` id assignment on restore).
-- `restore(records: list[SourceCheckpoint], resolvers: dict[str, Retriever | None])`
-  — rebuilds merged records, re-attaching each record's fetch reference via
-  `resolvers[retriever_name]`. A `None` value means the retriever is
-  unavailable on resume: the record is restored normally but can never receive
-  a tier upgrade.
+- `restore(records: list[SourceCheckpoint], retrievers: dict[str, Retriever])`
+  — rebuilds merged records, re-attaching each record's fetch reference by
+  looking up `retriever_name` in `retrievers`. A name absent from the dict
+  means the retriever is unavailable on resume: the record is restored
+  normally but its fetch ref is `None`, so it can never receive a tier
+  upgrade.
 
 ### 4. Engine snapshot and resume (`src/mimir/engine/pipeline.py`)
 
